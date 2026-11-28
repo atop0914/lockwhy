@@ -115,7 +115,7 @@ func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock) err
 		} else {
 			holding++
 		}
-		p.printf("  %-7s %-5s %-22s %s%s\n", r.Class, r.Access, owner, r.Range(), state)
+		p.printf("  %-7s %-5s %-18s %s%s\n", r.Class, r.Access, owner, r.Range(), state)
 	}
 	p.printf("  %d record(s): %d holding, %d waiting\n", len(recs), holding, waiting)
 	return p.err
