@@ -213,3 +213,34 @@ func TestNilTableIsNotAnEmptyTable(t *testing.T) {
 		t.Fatalf("nil table returned %d records", len(got))
 	}
 }
+
+// The kernel prints fl_end, which is the last byte of the range, not its
+// length: a ten-byte lock at offset 0 arrives as "0 9". Every overlap rule
+// built on this struct depends on that being the meaning of End, so it is
+// pinned here rather than left in a comment.
+func TestPrintedEndIsTheLastByteNotTheLength(t *testing.T) {
+	tbl, err := Parse("fixture", strings.NewReader(`2: POSIX  ADVISORY  WRITE 792 00:81:524949 0 9`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	lk := tbl.Locks[0]
+	if lk.Start != 0 || lk.End != 9 || lk.EndIsEOF {
+		t.Fatalf("range: got start %d end %d eof %v, want 0/9/false", lk.Start, lk.End, lk.EndIsEOF)
+	}
+	if got, want := lk.End-lk.Start+1, int64(10); got != want {
+		t.Fatalf("the record covers %d bytes, want %d", got, want)
+	}
+	if got, want := lk.Range(), "0..9"; got != want {
+		t.Fatalf("Range: got %q want %q", got, want)
+	}
+}
+
+// The maximum offset is always printed as EOF. A number there means this line
+// is not the shape the parser was built for, and converting it to an exclusive
+// end would overflow into a negative offset.
+func TestMaximumOffsetWithoutEOFIsRefused(t *testing.T) {
+	line := `2: POSIX  ADVISORY  WRITE 792 00:81:524949 0 9223372036854775807`
+	if _, err := Parse("fixture", strings.NewReader(line)); err == nil {
+		t.Fatal("accepted a range ending at the maximum offset without EOF")
+	}
+}

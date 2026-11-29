@@ -8,6 +8,7 @@ package locks
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -74,14 +75,20 @@ type Lock struct {
 	// as a mismatch instead of being assumed.
 	WaitsOn int
 
-	Class    Class
-	Mode     string // ADVISORY or MANDATORY; LEASE prints ACTIVE/BREAKING
-	Access   Access
-	PID      int // NoOwner (-1) when the kernel printed -1
-	Dev      Dev
-	Inode    uint64
-	Start    int64
-	End      int64
+	Class  Class
+	Mode   string // ADVISORY or MANDATORY; LEASE prints ACTIVE/BREAKING
+	Access Access
+	PID    int // NoOwner (-1) when the kernel printed -1
+	Dev    Dev
+	Inode  uint64
+	Start  int64
+	// End is the last byte the range covers — the kernel prints fl_end, which
+	// is inclusive. A ten-byte lock at offset 0 prints "0 9", not "0 10".
+	// Treating it as an exclusive end shifts every overlap test by one byte and
+	// makes a shared byte look free. Meaningless when EndIsEOF is true.
+	End int64
+	// EndIsEOF is true when the kernel printed the word EOF instead of an end
+	// offset: the lock covers everything to the end of the file and any growth.
 	EndIsEOF bool
 	Extra    []string // trailing fields a newer kernel may add
 	Raw      string
@@ -219,6 +226,13 @@ func parseLine(line string, lineNo int) (Lock, error) {
 		lk.End, err = strconv.ParseInt(f[i], 10, 64)
 		if err != nil {
 			return lk, fmt.Errorf("end %q: %w", f[i], err)
+		}
+		// A range that reaches the maximum offset is printed as EOF, so a
+		// number here means this line is not the shape the parser was built
+		// for. Refusing it also keeps the exclusive end (End+1) used by the
+		// overlap rules from overflowing into a negative offset.
+		if lk.End == math.MaxInt64 {
+			return lk, fmt.Errorf("end %d is the maximum offset but the line does not say EOF", lk.End)
 		}
 	}
 	i++
