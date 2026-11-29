@@ -95,6 +95,7 @@ loud:
 | pid below -1 | refused |
 | platform without a table | `ErrUnsupported`, exit 3 |
 | `end` before `start` | refused |
+| `end` at the maximum offset without `EOF` | refused — the kernel prints `EOF` there, and the exclusive end would overflow |
 
 `Table.Known()` exists so a caller can distinguish "read an empty table" from
 "read nothing". An empty read is not a clean bill of health.
@@ -103,6 +104,7 @@ loud:
 
 ```
 cmd/lockwhy          argv, exit codes, text
+internal/verdict     would this request be refused? pure, no OS calls
 internal/locks
   table.go           parse a table; pure, no OS calls, no syscall import
   proc_linux.go      the only place that touches the kernel: open, stat
@@ -113,11 +115,94 @@ internal/locks
 filtering rule be tested against a fixture. The kernel-facing surface is
 `System`, whose `TablePath` field points tests at fixture files.
 
+`verdict` takes a parsed table and answers a question about it. It opens
+nothing, so its tests can be table-driven, and the tests that do use a real
+kernel do so through the CLI, where a helper process holds a real lock.
+
 The device decoder is local (`splitDev`) because the standard library has no
 `Major`/`Minor` and the project has a zero-dependency promise. It is pinned by a
 round-trip property test rather than by numbers copied from one machine.
 
-## 5. What this deliberately does not do
+## 5. The lock-space verdict
+
+### 5.1 Two spaces, three classes
+
+| what the table calls it | which space it competes in |
+|---|---|
+| `FLOCK` | flock |
+| `POSIX` | byte-range |
+| `OFDLCK` | byte-range |
+| `LEASE` | unmeasured — not judged |
+
+A held `FLOCK` therefore leaves the byte-range answer alone, and a held
+`POSIX` or `OFDLCK` record leaves the flock answer alone. Folding the three
+classes into one space produces the popular but wrong sentence "your `fcntl`
+lock will fail because something holds a `flock`". Section 2.1 is the
+measurement; `TestFlockOnlyBlocksFlock` is the assertion; and the CLI test takes
+a real flock in a helper process and requires the byte-range verdict to stay
+free.
+
+### 5.2 A range ends on its last byte, not after it
+
+Measured 2026-11-29 with a POSIX write lock of length 10 at offset 0:
+
+```
+1: POSIX  ADVISORY  WRITE 57 00:7f:527704 0 9
+```
+
+The kernel prints `fl_end`, which is *inclusive*: the record covers bytes 0
+through 9. Reading that `9` as an exclusive end shifts every overlap test by one
+byte, and does it in the direction that reports a locked byte as free — asking
+about `[9,10)` would come back free while a lock covers byte 9.
+
+So the request is expressed half-open (`-span 0:10` is ten bytes) and converted
+to the kernel's printed form in exactly one function. Two assertions keep it
+honest:
+
+- a fixture test pins the meaning of the field (`0 9` is ten bytes), and
+- the CLI test holds a real `[0,10)` lock and requires `9:10` to be blocked and
+  `10:20` to be free.
+
+The parser refuses a printed end at the maximum offset, because the kernel
+prints `EOF` for that and the conversion to an exclusive end would otherwise
+overflow into a negative offset.
+
+Adjacent ranges do not overlap: `[0,10)` and `[10,20)` are one file split in
+two. Read-read is the only combination that does not conflict; a held write lock
+refuses both readers and writers.
+
+### 5.3 What a verdict assumes, and what it therefore cannot say
+
+- **Who is asking.** The answer is for a request from another process or
+  another open file description. A process re-locking what it already holds is
+  not refused, and no table says who will ask next. Every verdict says so.
+- **One instant.** The table is read once. A lock taken afterwards is not in the
+  answer, and a table that changes during the read could tear: a single read has
+  no way to notice. That gap is recorded rather than papered over, and a
+  double-read consistency check is a candidate for the watch work.
+- **Nothing is probed.** No lock is taken to find out (that arrives, opt-in, in
+  a later day), so the answer is what the table says and not what a `bind`-style
+  experiment would prove.
+
+### 5.4 Everything that cannot be judged becomes Unknown
+
+| situation | answer |
+|---|---|
+| table was not read | `Unknown`, and the text says it is not "no locks" |
+| the file's device could not be decoded | `Unknown` — matching the inode alone would collect strangers |
+| the request is for a lease | `Unknown` — no lease could be captured here, so its rules are unmeasured |
+| a waiter is queued with no visible holder in its space | `Unknown` — a queued request proves a holder exists, so the read is incomplete |
+| the request itself is malformed | usage error, except when it reaches `Judge`, which answers `Unknown` |
+
+The waiter rule is per space. A queued flock is not evidence about the
+byte-range space, and a checker that mixed them would refuse to answer a
+question the flock cannot affect.
+
+Waiters are never counted as holders. They are printed separately, because "you
+are queued behind #15" and "you hold #15" are different facts, and only the
+second one refuses anybody.
+
+## 6. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.

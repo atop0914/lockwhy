@@ -18,6 +18,21 @@ A lock nobody owns is said plainly, because that is a real answer and not a gap:
   OFDLCK  READ  no owning process 1073741826..1073742335
 ```
 
+Ask whether a lock of yours would be granted, and the answer names the space it
+had to look in:
+
+```
+$ lockwhy -want posix:write db.lock
+db.lock  (device 0:129, inode 527982)
+  want POSIX WRITE [0,EOF)
+  free: no record in the byte-range lock space conflicts with [0,EOF)
+  ignored: 1 record sits in the other lock space (FLOCK); a flock and a byte-range lock do not conflict
+```
+
+That `free` is the point of the tool. A held `flock` does not stop your `fcntl`
+lock, and saying otherwise sends people hunting for a process that cannot be the
+cause.
+
 ## Why this exists
 
 `lsof` answers "who has this file open". It does not answer "who holds the lock,
@@ -66,10 +81,15 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 1 of 12. It reads and reports. It does not yet judge whether a lock will
-block *you* — that needs the lock-space rules and the byte-range algebra, and
-both arrive with their own tests. Until then the output is what the kernel said,
-with the fields decoded and the words spelled out.
+Day 2 of 12. It reads the table, and it answers whether a lock you are about to
+take would be refused, in which lock space, by which records. Ranges are
+compared as half-open intervals (`-span 0:10` is ten bytes) against records
+printed the way the kernel prints them, where the second number is the last
+locked byte.
+
+Not yet: naming the holder's process and reverse-looking it by `fd`, byte-range
+algebra beyond overlap, an opt-in probe, the wait-for graph, and per-filesystem
+differences.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
@@ -78,9 +98,10 @@ tool deliberately refuses to do.
 
 | code | meaning |
 |---|---|
-| 0 | the table was read and the records for this file were reported |
+| 0 | with `-want`: the lock would be granted. Without it: the table was read and reported |
+| 1 | with `-want`: the lock would be refused |
 | 2 | usage: wrong arguments, or the path cannot be resolved |
-| 3 | no answer: the table could not be read, or this platform has none |
+| 3 | no answer: the table could not be read, this platform has none, or the question cannot be judged |
 
 Code 3 is the important one. A tool that exits 0 after failing to read the table
 tells you a file is unlocked when it is not.
