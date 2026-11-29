@@ -114,7 +114,7 @@ func (w Want) Validate() error {
 	default:
 		return fmt.Errorf("unknown access %q (want read or write)", w.Access)
 	}
-	if err := w.Span.validate(); err != nil {
+	if err := w.validate(); err != nil {
 		return err
 	}
 	if w.Class == locks.ClassFlock && (w.Start != 0 || !w.EndIsEOF) {
@@ -284,7 +284,10 @@ func Judge(tbl *locks.Table, target locks.Target, want Want) Answer {
 // unrecognised access counts as a conflict so that a future kernel word cannot
 // quietly grant a lock.
 func conflicts(want, held locks.Access) bool {
-	return !(want == locks.AccessRead && held == locks.AccessRead)
+	// Read against read is the only combination that does not conflict; every
+	// other pair does, including an access word this code has never seen,
+	// which is why the test is phrased as "unless" rather than as a list.
+	return want != locks.AccessRead || held != locks.AccessRead
 }
 
 func otherSpaceNote(s space) string {
