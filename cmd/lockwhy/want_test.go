@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 // fcntlCommandOFDSetLK is F_OFD_SETLK (0x25). The standard library's syscall
@@ -38,10 +40,46 @@ func holdAndWait(mode string) {
 		_, _ = fmt.Fprintf(os.Stderr, "helper: %v\n", err)
 		os.Exit(1)
 	}
-	if _, err := fmt.Println("ready"); err != nil {
+	// The ownership tests need a task name that provably belongs to this
+	// process, so the helper sets one and reports back the name the kernel
+	// actually holds. If the kernel did not take it, the test fails on a
+	// mismatch instead of quietly matching something else.
+	named := ""
+	if name := os.Getenv("LOCKWHY_HOLD_NAME"); name != "" {
+		if err := setTaskName(name); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "helper: set task name: %v\n", err)
+			os.Exit(1)
+		}
+		b, err := os.ReadFile("/proc/self/comm")
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "helper: read own comm: %v\n", err)
+			os.Exit(1)
+		}
+		named = " " + strings.TrimSpace(string(b))
+	}
+	if _, err := fmt.Println("ready" + named); err != nil {
 		os.Exit(1)
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+// prSetName is PR_SET_NAME: an option number, not a syscall number, so it is
+// the same value on every architecture.
+const prSetName = 15
+
+// setTaskName renames the calling thread, which is what /proc/<pid>/comm shows
+// for the thread group leader. The goroutine is pinned because comm belongs to
+// the thread, and the main goroutine only starts on the leader.
+func setTaskName(name string) error {
+	runtime.LockOSThread()
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prSetName, uintptr(unsafe.Pointer(p)), 0); errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 func hold(path, mode string) error {
@@ -96,8 +134,19 @@ type holder struct {
 
 func startHolder(t *testing.T, path, mode string) holder {
 	t.Helper()
+	return startNamedHolder(t, path, mode, "")
+}
+
+// startNamedHolder starts the helper with a task name of our choosing. The name
+// comes back from the helper's own /proc/self/comm, so a failure to rename is
+// reported rather than silently weakening the assertion that follows.
+func startNamedHolder(t *testing.T, path, mode, name string) holder {
+	t.Helper()
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), "LOCKWHY_HOLD="+mode, "LOCKWHY_HOLD_PATH="+path)
+	if name != "" {
+		cmd.Env = append(cmd.Env, "LOCKWHY_HOLD_NAME="+name)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("stdin pipe: %v", err)
@@ -115,7 +164,8 @@ func startHolder(t *testing.T, path, mode string) holder {
 		_ = cmd.Process.Kill()
 		t.Fatalf("helper never reported ready: %v", err)
 	}
-	if line != "ready\n" {
+	line = strings.TrimSpace(line)
+	if line != "ready" && line != "ready "+name {
 		_ = cmd.Process.Kill()
 		t.Fatalf("helper said %q", line)
 	}

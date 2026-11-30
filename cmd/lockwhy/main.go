@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/atop0914/lockwhy/internal/locks"
+	"github.com/atop0914/lockwhy/internal/owner"
 	"github.com/atop0914/lockwhy/internal/verdict"
 )
 
@@ -40,8 +41,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	wantText := fs.String("want", "",
 		"answer whether a lock would be granted: CLASS[:ACCESS], CLASS is flock, posix, ofd or lease, ACCESS is read or write (default write)")
 	spanText := fs.String("span", "0:EOF", "byte range of the request as START:END, END may be EOF (half-open: 0:10 is ten bytes)")
+	ownersFlag := fs.Bool("owners", false,
+		"also report who each record belongs to: the task name of a pid the kernel named, and for a lock with no owning process, the descriptors that could hold it (reads /proc and walks every process)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-want CLASS[:ACCESS] [-span START:END]] <path>")
+		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-owners] [-want CLASS[:ACCESS] [-span START:END]] <path>")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -96,7 +99,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	if *wantText == "" {
 		recs := tbl.OnInode(target.Dev, target.Inode)
-		if err := report(stdout, target, tbl.Source, recs); err != nil {
+		if err := report(stdout, target, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != "")); err != nil {
 			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 			return exitUnknown
 		}
@@ -104,7 +107,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	answer := verdict.Judge(tbl, target, want)
-	if err := reportWant(stdout, target, answer); err != nil {
+	if err := reportWant(stdout, target, answer, newAnnotator(*ownersFlag, *tablePath != "")); err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 		return exitUnknown
 	}
@@ -173,6 +176,100 @@ func parseAccess(text string) (locks.Access, error) {
 	return "", fmt.Errorf("unknown access %q; want read or write", text)
 }
 
+// annotator answers "who is this pid" for the records on screen.
+//
+// It is nil unless -owners was given, and every method tolerates that: the
+// default report must not read /proc at all. Answers are memoised because the
+// same pid appears on several ranges and the same inode on several records, and
+// walking /proc once per record would cost seconds.
+type annotator struct {
+	fs  owner.ProcFS
+	lim owner.Limits
+	// foreign is set when the table came from -tables, so the names come from
+	// a different place than the records and the report has to say so.
+	foreign bool
+
+	names map[int]owner.Name
+	scans map[string]owner.Scan
+}
+
+func newAnnotator(on, foreign bool) *annotator {
+	if !on {
+		return nil
+	}
+	return &annotator{
+		fs:      owner.System{},
+		lim:     owner.DefaultLimits(),
+		names:   map[int]owner.Name{},
+		scans:   map[string]owner.Scan{},
+		foreign: foreign,
+	}
+}
+
+// recordNote is what a record line gets in addition to the kernel's own fields.
+type recordNote struct {
+	suffix string   // appended to the record line, empty when nothing is known
+	lines  []string // sentences printed under the record
+}
+
+// note looks up who owns a record.
+func (a *annotator) note(rec locks.Lock) recordNote {
+	if a == nil {
+		return recordNote{}
+	}
+	var n recordNote
+	if rec.HasOwner() {
+		name := a.name(rec.PID)
+		if s, ok := name.Annotation(); ok {
+			n.suffix = " " + s
+		}
+		n.lines = append(n.lines, name.Lines()...)
+		// A holder must have the file open, so the two witnesses can be
+		// checked against each other. A waiter holds nothing yet, so there is
+		// nothing to confirm.
+		if !rec.Blocked {
+			v := owner.Verify(a.fs, rec.PID, rec.Dev, rec.Inode, a.lim)
+			n.lines = append(n.lines, v.Lines()...)
+		}
+		return n
+	}
+	// The kernel named no process. The question left is which descriptors on
+	// this inode exist at all, and that is a walk, not a lookup.
+	if !rec.Blocked {
+		n.lines = append(n.lines, a.scan(rec.Dev, rec.Inode).Lines()...)
+	}
+	return n
+}
+
+func (a *annotator) name(pid int) owner.Name {
+	if n, ok := a.names[pid]; ok {
+		return n
+	}
+	n := owner.NameOf(a.fs, pid)
+	a.names[pid] = n
+	return n
+}
+
+func (a *annotator) scan(dev locks.Dev, ino uint64) owner.Scan {
+	key := fmt.Sprintf("%s:%d", dev, ino)
+	if s, ok := a.scans[key]; ok {
+		return s
+	}
+	s := owner.ScanFor(a.fs, dev, ino, a.lim)
+	a.scans[key] = s
+	return s
+}
+
+// trailer is printed once at the end, only when the names did not come from
+// where the records came from.
+func (a *annotator) trailer() string {
+	if a == nil || !a.foreign {
+		return ""
+	}
+	return "note: names and descriptors came from this machine's /proc, not from where the table came from; " +
+		"a pid is only comparable inside one pid namespace, so a captured record may name a different process here"
+}
+
 type printer struct {
 	w   io.Writer
 	err error
@@ -187,22 +284,26 @@ func (p *printer) printf(format string, a ...any) {
 
 // printRecord renders one kernel record. Every write is checked, because a
 // truncated report that exits 0 is worse than no report.
-func printRecord(p *printer, indent string, r locks.Lock) {
-	owner := fmt.Sprintf("pid %d", r.PID)
+func printRecord(p *printer, indent string, r locks.Lock, n recordNote) {
+	owning := fmt.Sprintf("pid %d", r.PID)
 	if !r.HasOwner() {
 		// Say it plainly instead of a dash. This is a real answer, not a gap:
 		// an OFD lock belongs to a file description and no process owns it, so
 		// no pid exists to print.
-		owner = "no owning process"
+		owning = "no owning process"
 	}
+	owning += n.suffix
 	state := ""
 	if r.Blocked {
 		state = fmt.Sprintf("  (waiter, queued behind #%d)", r.WaitsOn)
 	}
-	p.printf("%s%-7s %-5s %-18s %s%s\n", indent, r.Class, r.Access, owner, r.Range(), state)
+	p.printf("%s%-7s %-5s %-18s %s%s\n", indent, r.Class, r.Access, owning, r.Range(), state)
+	for _, line := range n.lines {
+		p.printf("%s  %s\n", indent, line)
+	}
 }
 
-func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock) error {
+func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an *annotator) error {
 	p := &printer{w: w}
 	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
 
@@ -218,7 +319,7 @@ func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock) err
 
 	holding, waiting := 0, 0
 	for _, r := range recs {
-		printRecord(p, "  ", r)
+		printRecord(p, "  ", r, an.note(r))
 		if r.Blocked {
 			waiting++
 		} else {
@@ -226,10 +327,13 @@ func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock) err
 		}
 	}
 	p.printf("  %d record(s): %d holding, %d waiting\n", len(recs), holding, waiting)
+	if t := an.trailer(); t != "" {
+		p.printf("  %s\n", t)
+	}
 	return p.err
 }
 
-func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer) error {
+func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator) error {
 	p := &printer{w: w}
 	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
 	p.printf("  want %s %s %s\n", a.Want.Class, a.Want.Access, a.Want.Span)
@@ -239,7 +343,7 @@ func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer) error {
 	}
 	if len(a.By) > 0 {
 		for _, rec := range a.By {
-			printRecord(p, "    ", rec)
+			printRecord(p, "    ", rec, an.note(rec))
 		}
 	}
 	for _, reason := range a.Reasons[min(1, len(a.Reasons)):] {
@@ -250,6 +354,9 @@ func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer) error {
 		// reader to discover the off-by-one on their own.
 		p.printf("  ranges: the request is half-open [start,end); the kernel prints a record's last byte,\n")
 		p.printf("          so a ten-byte lock at offset 0 appears as 0..9\n")
+	}
+	if t := an.trailer(); t != "" {
+		p.printf("  %s\n", t)
 	}
 	return p.err
 }

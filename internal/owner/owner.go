@@ -153,8 +153,10 @@ func (n Name) Lines() []string {
 	case NameNotListed:
 		return []string{
 			fmt.Sprintf("pid %d is not in this /proc, so that number names nothing here now", n.PID),
-			"two readings fit: the process exited after the table was read, or the table came from " +
-				"another pid namespace, where the same number is a different process",
+			"two readings fit: the process exited after the table was read, or the table came " +
+				"from another pid namespace",
+			"a pid is only comparable inside one pid namespace, and there the same number is a " +
+				"different process",
 		}
 	case NameUnreadable:
 		return []string{fmt.Sprintf("pid %d exists but its name could not be read (%v), "+
@@ -247,10 +249,14 @@ func (v Verification) Lines() []string {
 		return nil
 	}
 	return []string{
-		fmt.Sprintf("pid %d has no descriptor on this inode now, yet the table says it holds a lock on it; "+
-			"a lock cannot outlive its descriptor", v.PID),
-		"so either the lock was released after the table was read, or that pid is a different " +
-			"process than the one the kernel meant (a pid is only comparable inside one pid namespace)",
+		fmt.Sprintf("pid %d has no descriptor on this inode now, but the table says it holds a "+
+			"lock on it", v.PID),
+		"a lock cannot outlive the descriptor it was taken on, so one of the two witnesses is " +
+			"out of date",
+		"either the lock was released after the table was read, or that pid is a different " +
+			"process than the kernel meant",
+		"a pid is only comparable inside one pid namespace, so a table captured elsewhere can " +
+			"name a process that has nothing to do with this file",
 	}
 }
 
@@ -463,16 +469,19 @@ func (s Scan) Lines() []string {
 		out = append(out, "descriptors on this inode: "+s.describe())
 		if s.Complete() {
 			out = append(out, "an OFD lock belongs to an open file description, and a description "+
-				"stays alive only while some descriptor references it, so the holder is one of "+
-				"these; this does not prove which")
+				"stays alive only while some descriptor references it")
+			out = append(out, "so the holder is one of these, though this does not prove which")
 		} else {
 			out = append(out, "an open descriptor is where an OFD lock lives, but this walk did "+
-				"not see every process, so the holder is only among these if the gaps are empty")
+				"not see every process")
+			out = append(out, "so the holder is only among these if the gaps are empty")
 		}
 	case ScanNothing:
 		out = append(out, "no process visible in "+s.scope()+" has a descriptor on this inode")
 		out = append(out, "an OFD lock keeps its description alive only while a descriptor "+
-			"references it, so the holder is outside "+s.scope()+" or the table is older than this scan")
+			"references it")
+		out = append(out, "so the holder is outside "+s.scope()+", or the table is older than "+
+			"this scan")
 		out = append(out, "that is two witnesses disagreeing, not a verdict that nobody holds the lock")
 	case ScanIncomplete:
 		out = append(out, "the descriptor lookup is incomplete, so this report cannot say which "+
@@ -482,8 +491,9 @@ func (s Scan) Lines() []string {
 		out = append(out, gap)
 	}
 	if s.State == ScanIncomplete {
-		out = append(out, "an incomplete lookup is not an empty one: the processes it could not "+
-			"read are exactly the ones that might hold the lock")
+		out = append(out, "an incomplete lookup is not an empty one")
+		out = append(out, "the processes this walk could not read are exactly the ones that might "+
+			"hold the lock")
 	}
 	return out
 }
