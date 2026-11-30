@@ -18,6 +18,27 @@ A lock nobody owns is said plainly, because that is a real answer and not a gap:
   OFDLCK  READ  no owning process 1073741826..1073742335
 ```
 
+`-owners` also says *who*. It reads `/proc`, so it is off until asked:
+
+```
+$ lockwhy -want flock -owners db.lock
+db.lock  (device 0:129, inode 527982)
+  want FLOCK WRITE [0,EOF)
+  blocked: 1 FLOCK record(s) in the flock lock space conflict with [0,EOF)
+    FLOCK   WRITE pid 216 (nginx)   0..EOF
+```
+
+For the lock with no owning process, the same flag answers the question left over
+— which descriptors on this file exist — and keeps what that does not prove:
+
+```
+    OFDLCK  WRITE no owning process  0..EOF
+      descriptors on this inode: pid 119 (python3) fd 4
+      an OFD lock belongs to an open file description, and a description stays
+      alive only while some descriptor references it
+      so the holder is one of these, though this does not prove which
+```
+
 Ask whether a lock of yours would be granted, and the answer names the space it
 had to look in:
 
@@ -81,15 +102,21 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 2 of 12. It reads the table, and it answers whether a lock you are about to
-take would be refused, in which lock space, by which records. Ranges are
-compared as half-open intervals (`-span 0:10` is ten bytes) against records
-printed the way the kernel prints them, where the second number is the last
-locked byte.
+Day 3 of 12. It reads the table, answers whether a lock you are about to take
+would be refused (in which lock space, by which records), and — with `-owners` —
+names the processes involved or says which of the three reasons stopped it.
+Ranges are compared as half-open intervals (`-span 0:10` is ten bytes) against
+records printed the way the kernel prints them, where the second number is the
+last locked byte.
 
-Not yet: naming the holder's process and reverse-looking it by `fd`, byte-range
-algebra beyond overlap, an opt-in probe, the wait-for graph, and per-filesystem
-differences.
+Ownership has three certainties and the report keeps them apart: a name that was
+read, a name that was not (the process is gone, or its `/proc` entry is not
+readable), and a walk of `/proc` that found descriptors, found none, or did not
+finish. A pid is only comparable inside one pid namespace, so a table read via
+`-tables` is reported with a note that the names came from this machine.
+
+Not yet: byte-range algebra beyond overlap, an opt-in probe, the wait-for graph,
+and per-filesystem differences.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
@@ -105,3 +132,7 @@ tool deliberately refuses to do.
 
 Code 3 is the important one. A tool that exits 0 after failing to read the table
 tells you a file is unlocked when it is not.
+
+`-owners` never changes a code. It decorates an answer with who is involved, so a
+blocked lock stays `1` whether the name was read, refused, or the walk of `/proc`
+ran out of time.

@@ -96,6 +96,8 @@ loud:
 | platform without a table | `ErrUnsupported`, exit 3 |
 | `end` before `start` | refused |
 | `end` at the maximum offset without `EOF` | refused — the kernel prints `EOF` there, and the exclusive end would overflow |
+| a pid the table named is not in `/proc` | two readings are printed (exited, or another pid namespace) — never "no holder" |
+| a descriptor table could not be read | the walk is reported incomplete — never "nothing has it open" |
 
 `Table.Known()` exists so a caller can distinguish "read an empty table" from
 "read nothing". An empty read is not a clean bill of health.
@@ -105,6 +107,11 @@ loud:
 ```
 cmd/lockwhy          argv, exit codes, text
 internal/verdict     would this request be refused? pure, no OS calls
+internal/owner
+  owner.go           who is this pid, and does it still have the file open?
+                     pure, no OS calls
+  proc_linux.go      the only place that reads /proc
+  proc_other.go      compiles everywhere, refuses everywhere
 internal/locks
   table.go           parse a table; pure, no OS calls, no syscall import
   proc_linux.go      the only place that touches the kernel: open, stat
@@ -114,6 +121,12 @@ internal/locks
 `table.go` imports nothing from `syscall`, which is what lets every parsing and
 filtering rule be tested against a fixture. The kernel-facing surface is
 `System`, whose `TablePath` field points tests at fixture files.
+
+`owner` follows the same split for the second question. `owner.go` decides what
+a failed read means and can only do so through a `ProcFS` interface, so every
+failure path — absent process, denied process, unresolvable descriptor, running
+out of budget — is a table-driven test against a fake that fails on purpose.
+`proc_linux.go` only lists and reads.
 
 `verdict` takes a parsed table and answers a question about it. It opens
 nothing, so its tests can be table-driven, and the tests that do use a real
@@ -202,7 +215,81 @@ Waiters are never counted as holders. They are printed separately, because "you
 are queued behind #15" and "you hold #15" are different facts, and only the
 second one refuses anybody.
 
-## 6. What this deliberately does not do
+## 6. Who is pid 791
+
+### 6.1 The name is a second read, taken later
+
+`/proc/locks` prints a number, and two things follow from that:
+
+- The number only means something **inside the pid namespace the table was read
+  in**. A table captured in a container and read on the host names different
+  processes, and nothing in the table records which namespace it came from.
+- The read happens **after** the table was read. The process can exit in
+  between, and then `/proc/<pid>` is simply not there.
+
+So ownership is opt-in (`-owners`) and never presented as if it came from the
+table. When the table came from `-tables`, the report says the names came from
+this machine's `/proc` instead, because a captured record plus a local name is
+exactly the combination that invents an owner.
+
+### 6.2 Three certainties, and one contradiction
+
+| what the second read found | what the report says |
+|---|---|
+| `comm` readable | the name, on the record line: `pid 791 (nginx)` |
+| `/proc/<pid>` absent | both readings, spelled out: it exited after the table was read, or the pid belongs to another namespace |
+| `comm` refused | that the name was not read — never an empty name or `?` |
+| descriptor table readable, no descriptor on the inode | that the two witnesses disagree, with the rule that makes it a disagreement: a lock cannot outlive its descriptor |
+| descriptor table refused | nothing at all: no claim was made, so there is nothing to qualify |
+
+The last row is deliberate. A caveat printed on every unverified name would train
+the reader to skip caveats, and the report never says the verification happened,
+so silence is not a claim.
+
+An empty task name is a real kernel answer and is stated as one: an empty pair of
+parentheses would read as "no name" when the truth is "a name that happens to be
+empty". A name that would break the line — a newline, a parenthesis — is printed
+quoted, because replacing the offending bytes would print a name the kernel never
+held.
+
+### 6.3 For a lock with no process, the question changes
+
+`-1` is a complete answer: no process owns this lock. What a reader then wants is
+not a name but **which descriptors on this inode exist at all**, since an OFD lock
+lives on an open file description and a description stays alive only while some
+descriptor references it. That is a walk of `/proc`, not a lookup, and its result
+has three shapes:
+
+| walk result | what the report says |
+|---|---|
+| descriptors found, walk complete | the list, plus "the holder is one of these, though this does not prove which" — an open descriptor is where the lock lives, not proof that this descriptor holds it |
+| descriptors found, walk incomplete | the same list, scoped: the holder is only among these if the gaps are empty |
+| nothing found, walk complete | that no process in that namespace has the inode open, and that this **contradicts** a live OFD lock — the holder is outside the namespace or the table is stale. Two witnesses disagreeing is not a verdict |
+| walk incomplete | that the lookup is incomplete, with the gaps counted, and that an incomplete lookup is not an empty one |
+
+The third row is the one worth keeping: an OFD lock with no descriptor anywhere
+visible cannot be silently reported as "nobody holds it", because the two
+observations cannot both be true, and the tool does not get to pick which one to
+believe.
+
+### 6.4 A walk is bounded, and its bounds are holes
+
+The walk has three budgets — processes, descriptors, and wall time (2 s) — because
+`/proc` on a busy machine is unbounded work. Hitting any of them makes the result
+`ScanIncomplete`, not `ScanNothing`: the processes it skipped are exactly the ones
+that might hold the lock. The same applies to a descriptor that could not be
+resolved; a descriptor that was closed mid-walk is skipped instead, because a
+closed descriptor holds no lock and cannot be the match.
+
+### 6.5 What `-owners` never changes
+
+The exit code. It is a decoration on an answer, not a second answer: a blocked
+lock stays `1` whether the name was read, refused, or the walk ran out of time.
+Measured: the same OFD lock reported as `pid 119 (holdofd) fd 4` when run as
+root, and as "the descriptor lookup is incomplete … gaps: 5 process(es) could not
+be read (permission denied)" when run as uid 65534, both exiting `1`.
+
+## 7. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.
