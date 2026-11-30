@@ -435,6 +435,19 @@ func TestVerifyReportsTheDisagreement(t *testing.T) {
 	}
 }
 
+// The same inode number on another filesystem is a different file. Verify is
+// the second witness on a named holder, so a false confirmation here would
+// vouch for the wrong process in the most reassuring possible way.
+func TestVerifyIgnoresTheSameInodeOnAnotherDevice(t *testing.T) {
+	fsys := &fakeProc{fds: map[int][]FD{50: {
+		{Num: 3, Dev: locks.Dev{Major: 8, Minor: 1}, Inode: 555},
+	}}}
+	v := Verify(fsys, 50, testDev, 555, DefaultLimits())
+	if v.State != OpenNo {
+		t.Fatalf("state: got %v want OpenNo: a different device is a different file", v.State)
+	}
+}
+
 // An unreadable descriptor table is not a "no": the descriptor we could not read
 // could be the one pointing at the file.
 func TestVerifyRefusesToConcludeFromAHole(t *testing.T) {
