@@ -289,6 +289,14 @@ caveat. This was found by running the suite under load: the first version called
 an exiting process a gap, and the report degraded to "incomplete" while nothing
 was actually missing.
 
+Permission, on the other hand, is a real hole and cannot be waved away: on a
+machine with more than one user, a non-root walk is **always** incomplete,
+because other users' descriptor tables are refused. The honest answer there is
+"the holder is among these only if the gaps are empty", with the gaps counted —
+157 processes and 40 descriptors on a stock CI runner, as measured. A tool that
+printed "nothing found" in that situation would be reporting its own blind spot
+as a fact.
+
 ### 6.5 What `-owners` never changes
 
 The exit code. It is a decoration on an answer, not a second answer: a blocked

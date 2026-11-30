@@ -68,6 +68,12 @@ func TestFDsSeeAFileThisProcessHasOpen(t *testing.T) {
 // The scan is the answer to "which descriptors could an OFD lock live on", so
 // its one non-negotiable property is that it finds a descriptor this process
 // really holds.
+//
+// What it cannot assert here is that the walk was complete: on any machine with
+// more than one user, a non-root walk is refused by other users' processes, and
+// that is the true answer rather than a defect. So the assertion is the coupling
+// instead — a complete walk may present the list as the list, a partial one may
+// not, and a partial one must count its gaps.
 func TestScanFindsThisProcess(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "held")
 	dev, ino, _ := openTarget(t, p)
@@ -76,19 +82,40 @@ func TestScanFindsThisProcess(t *testing.T) {
 	if s.State != ScanFound {
 		t.Fatalf("state: got %v want ScanFound (%q)", s.State, s.Lines())
 	}
-	if !s.Complete() {
-		t.Fatalf("a clean walk over /proc is complete: %q", s.Lines())
-	}
 	me := os.Getpid()
+	found := false
 	for _, m := range s.Matches {
 		if m.PID == me {
 			if len(m.FDs) == 0 {
 				t.Fatalf("own match has no descriptor: %+v", m)
 			}
-			return
+			found = true
 		}
 	}
-	t.Fatalf("the scan did not see this process (%d) holding the file: %+v", me, s.Matches)
+	if !found {
+		t.Fatalf("the scan did not see this process (%d) holding the file: %+v", me, s.Matches)
+	}
+	assertListMatchesTheWalk(t, s)
+}
+
+// assertListMatchesTheWalk is the invariant that has to hold in every
+// environment: what the report claims about its own completeness must agree
+// with what the walk actually achieved.
+func assertListMatchesTheWalk(t *testing.T, s Scan) {
+	t.Helper()
+	lines := strings.Join(s.Lines(), " ")
+	if s.Complete() {
+		if !strings.Contains(lines, "does not prove which") {
+			t.Fatalf("a complete list must say what it still does not prove: %q", lines)
+		}
+		return
+	}
+	if strings.Contains(lines, "does not prove which") {
+		t.Fatalf("a partial walk presented its list as the list: %q", lines)
+	}
+	if !strings.Contains(lines, "gaps:") {
+		t.Fatalf("a partial walk must count its gaps: %q", lines)
+	}
 }
 
 // An unlinked file is still locked and still open, and its descriptor still
@@ -120,8 +147,21 @@ func TestScanFindsNothingForAFileNobodyHasOpen(t *testing.T) {
 		t.Fatalf("stat: %v", err)
 	}
 	s := ScanFor(System{}, locks.SplitDev(uint64(st.Dev)), uint64(st.Ino), DefaultLimits())
-	if s.State != ScanNothing {
-		t.Fatalf("state: got %v want ScanNothing (%q)", s.State, s.Lines())
+	// The kernel fact is that nothing here has it open. Whether the walk could
+	// prove that everywhere depends on who is running it: another user's
+	// descriptors are refused, and then the honest answer is "incomplete"
+	// rather than "nothing".
+	if len(s.Matches) != 0 {
+		t.Fatalf("a file nobody opened was matched: %+v", s.Matches)
+	}
+	if s.State != ScanNothing && s.State != ScanIncomplete {
+		t.Fatalf("state: got %v want ScanNothing or ScanIncomplete", s.State)
+	}
+	if s.State == ScanNothing && !s.Complete() {
+		t.Fatalf("an absence was claimed by an incomplete walk: %q", s.Lines())
+	}
+	if s.State == ScanIncomplete && strings.Contains(strings.Join(s.Lines(), " "), "no process visible") {
+		t.Fatalf("an incomplete walk claimed an absence: %q", s.Lines())
 	}
 	if s.Namespace == "" || !strings.HasPrefix(s.Namespace, "pid:[") {
 		t.Fatalf("the walk should name the namespace it covered, got %q", s.Namespace)

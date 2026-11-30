@@ -92,8 +92,16 @@ func TestOwnersFindDescriptorsForALockWithNoProcess(t *testing.T) {
 	if !strings.Contains(out, fmt.Sprintf("pid %d (lockwhy-hold) fd ", h.pid)) {
 		t.Fatalf("the descriptor list does not lead to the helper: %q", out)
 	}
-	if !strings.Contains(out, "this does not prove which") {
-		t.Fatalf("an open descriptor is not proof of holding the lock: %q", out)
+	// Which ending is right depends on who is running this: another user's
+	// descriptors are refused, so a non-root walk is legitimately incomplete.
+	// What must hold either way is that the sentences match the walk.
+	complete := strings.Contains(out, "this does not prove which")
+	partial := strings.Contains(out, "only among these if the gaps are empty")
+	switch {
+	case !complete && !partial:
+		t.Fatalf("the descriptor list carries neither ending: %q", out)
+	case partial && !strings.Contains(out, "gaps:"):
+		t.Fatalf("a partial walk did not count its gaps: %q", out)
 	}
 }
 
