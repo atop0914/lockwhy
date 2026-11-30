@@ -448,6 +448,21 @@ func TestVerifyIgnoresTheSameInodeOnAnotherDevice(t *testing.T) {
 	}
 }
 
+// A target that was never identified must not be confirmed against an fd whose
+// device is also zero: that is the anonymous device, and it is not this file.
+func TestVerifyRefusesAnUnidentifiedTarget(t *testing.T) {
+	fsys := &fakeProc{fds: map[int][]FD{50: {{Num: 3, Dev: locks.Dev{}, Inode: 555}}}}
+	if v := Verify(fsys, 50, locks.Dev{}, 555, DefaultLimits()); v.State != OpenUnknown || v.Err == nil {
+		t.Fatalf("zero device: state %v err %v, want OpenUnknown with a reason", v.State, v.Err)
+	}
+	if v := Verify(fsys, 50, testDev, 0, DefaultLimits()); v.State != OpenUnknown || v.Err == nil {
+		t.Fatalf("zero inode: state %v err %v, want OpenUnknown with a reason", v.State, v.Err)
+	}
+	if v := Verify(fsys, locks.NoOwner, testDev, 555, DefaultLimits()); v.State != OpenUnknown || v.Err == nil {
+		t.Fatalf("negative pid: state %v err %v, want OpenUnknown with a reason", v.State, v.Err)
+	}
+}
+
 // An unreadable descriptor table is not a "no": the descriptor we could not read
 // could be the one pointing at the file.
 func TestVerifyRefusesToConcludeFromAHole(t *testing.T) {
