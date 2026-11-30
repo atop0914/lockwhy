@@ -52,12 +52,12 @@ func (s System) Locate(path string) (Target, error) {
 	}
 	return Target{
 		Path:  path,
-		Dev:   splitDev(uint64(st.Dev)),
+		Dev:   SplitDev(uint64(st.Dev)),
 		Inode: uint64(st.Ino),
 	}, nil
 }
 
-// splitDev decodes a dev_t into the major:minor pair the kernel prints in its
+// SplitDev decodes a dev_t into the major:minor pair the kernel prints in its
 // lock table.
 //
 // The standard library has no Major/Minor (those live in x/sys/unix), and this
@@ -65,7 +65,12 @@ func (s System) Locate(path string) (Target, error) {
 // here. The layout is glibc's gnu_dev_major/gnu_dev_minor: 8 bits of minor and
 // 12 bits of major in the low word, with the overflow bits in the high word.
 // TestSplitDevRoundTrips pins it.
-func splitDev(dev uint64) Dev {
+//
+// It is exported because attributing a lock to a process needs the same
+// decoding: /proc/<pid>/fd entries are stat'ed and matched against the table by
+// device and inode, and two decoders that drifted apart would quietly stop
+// matching.
+func SplitDev(dev uint64) Dev {
 	major := uint32(dev>>8) & 0xfff
 	major |= uint32(dev>>32) &^ 0xfff
 	minor := uint32(dev) & 0xff
@@ -73,7 +78,7 @@ func splitDev(dev uint64) Dev {
 	return Dev{Major: major, Minor: minor}
 }
 
-// makeDev is the inverse of splitDev. It exists so the decoder can be tested as
+// makeDev is the inverse of SplitDev. It exists so the decoder can be tested as
 // a round trip instead of against numbers copied from one machine.
 func makeDev(major, minor uint32) uint64 {
 	dev := uint64(minor&0xff) | uint64(major&0xfff)<<8

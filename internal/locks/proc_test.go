@@ -293,7 +293,7 @@ func TestSplitDevRoundTrips(t *testing.T) {
 		{Major: 259, Minor: 3},
 	}
 	for _, want := range cases {
-		got := splitDev(makeDev(want.Major, want.Minor))
+		got := SplitDev(makeDev(want.Major, want.Minor))
 		if got != want {
 			t.Errorf("round trip %v: got %v", want, got)
 		}
