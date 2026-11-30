@@ -278,8 +278,16 @@ The walk has three budgets — processes, descriptors, and wall time (2 s) — b
 `/proc` on a busy machine is unbounded work. Hitting any of them makes the result
 `ScanIncomplete`, not `ScanNothing`: the processes it skipped are exactly the ones
 that might hold the lock. The same applies to a descriptor that could not be
-resolved; a descriptor that was closed mid-walk is skipped instead, because a
-closed descriptor holds no lock and cannot be the match.
+resolved.
+
+Two things are deliberately *not* holes: a descriptor that was closed mid-walk,
+and a process that exited mid-walk. Neither can be holding a live description —
+an exited process has no descriptors left, and if it passed one on, the receiving
+process is still in the walk. Counting them would mark almost every walk on a
+busy machine incomplete, which is the fastest way to teach a reader to skip the
+caveat. This was found by running the suite under load: the first version called
+an exiting process a gap, and the report degraded to "incomplete" while nothing
+was actually missing.
 
 ### 6.5 What `-owners` never changes
 

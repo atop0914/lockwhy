@@ -346,6 +346,12 @@ type Scan struct {
 	// anything else is a surprise.
 	Denied []int
 	Broken []int
+	// Gone counts the processes that exited while the walk was running. They
+	// are not a gap: an exited process has no descriptors left, and if it
+	// passed one on, the receiving process is still visible. Counting them as
+	// gaps would mark almost every walk on a busy machine incomplete, which is
+	// the fastest way to teach a reader to ignore the caveat.
+	Gone int
 	// Unresolved counts descriptors that could not be resolved, each of which
 	// could have been the one.
 	Unresolved int
@@ -404,9 +410,13 @@ walk:
 		}
 		fds, err := proc.FDs(pid)
 		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				// The process exited between being listed and being read.
+				s.Gone++
+			case errors.Is(err, fs.ErrPermission):
 				s.Denied = append(s.Denied, pid)
-			} else {
+			default:
 				s.Broken = append(s.Broken, pid)
 			}
 			continue

@@ -97,7 +97,9 @@ func (s System) FDs(pid int) ([]FD, error) {
 		// Stat follows the magic link into the file it points at, which is
 		// what makes an unlinked-but-open file still matchable.
 		if err := syscall.Stat(filepath.Join(dir, e.Name()), &st); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EBADF) {
+				// The descriptor was closed while the directory was being
+				// walked. It points at nothing, so it cannot be the match.
 				continue
 			}
 			fd.Err = err

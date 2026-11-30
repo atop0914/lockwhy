@@ -210,6 +210,31 @@ func TestScanRefusesAZeroDevice(t *testing.T) {
 	}
 }
 
+// Processes exit while the walk is running; on a busy machine that is the
+// normal case, not an anomaly. An exited process has no descriptors left, so it
+// is not a gap — and counting it as one would mark almost every walk incomplete.
+func TestScanIgnoresAProcessThatExitsMidWalk(t *testing.T) {
+	fsys := &fakeProc{
+		pids:  []int{60, 61},
+		fds:   map[int][]FD{60: {{Num: 3, Dev: testDev, Inode: 555}}},
+		fdErr: map[int]error{61: fmt.Errorf("read /proc/61/fd: %w", fs.ErrNotExist)},
+		ns:    "pid:[4026531836]",
+	}
+	s := ScanFor(fsys, testDev, 555, DefaultLimits())
+	if s.State != ScanFound || !s.Complete() {
+		t.Fatalf("state %v complete %v: an exited process is not a hole (%q)", s.State, s.Complete(), s.Lines())
+	}
+	if s.Gone != 1 {
+		t.Fatalf("gone: got %d want 1", s.Gone)
+	}
+
+	// The same thing with nothing found: still an absence, still complete.
+	fsys.fds = map[int][]FD{60: {{Num: 3, Dev: testDev, Inode: 99}}}
+	if s := ScanFor(fsys, testDev, 555, DefaultLimits()); s.State != ScanNothing || !s.Complete() {
+		t.Fatalf("state %v complete %v: an exited process cannot make an absence unproven", s.State, s.Complete())
+	}
+}
+
 // One process we were not allowed to read is enough to make "nothing found"
 // untrue: that process is exactly the one that might hold the lock.
 func TestDeniedProcessMakesTheScanIncomplete(t *testing.T) {
