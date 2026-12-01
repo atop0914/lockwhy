@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/atop0914/lockwhy/internal/locks"
@@ -345,6 +346,12 @@ func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator) 
 		for _, rec := range a.By {
 			printRecord(p, "    ", rec, an.note(rec))
 		}
+		// After the records, before the caveats: which bytes are refused and
+		// which are still askable. Printed only when the split was computed, so
+		// a free or unknown answer never grows a byte list it did not earn.
+		if line := segmentLine(a); line != "" {
+			p.printf("  %s\n", line)
+		}
 	}
 	for _, reason := range a.Reasons[min(1, len(a.Reasons)):] {
 		p.printf("  %s\n", reason)
@@ -359,6 +366,50 @@ func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator) 
 		p.printf("  %s\n", t)
 	}
 	return p.err
+}
+
+// segmentLine says which bytes of the request are refused and which are still
+// askable, for example:
+//
+//	blocked on [0,10) by pid 791; free on [10,20), [30,EOF)
+//
+// The free runs are printed in the same half-open notation -span accepts, so a
+// reader can paste one back and ask again. Nothing is printed when the split
+// was not computed.
+func segmentLine(a verdict.Answer) string {
+	refused, stillFree, ok := a.Partition()
+	if !ok {
+		return ""
+	}
+	parts := make([]string, 0, len(refused)+1)
+	for _, r := range refused {
+		parts = append(parts, fmt.Sprintf("blocked on %s by %s", r.Span, holderLabel(r.PIDs)))
+	}
+	if len(stillFree) > 0 {
+		runs := make([]string, len(stillFree))
+		for i, s := range stillFree {
+			runs[i] = s.String()
+		}
+		parts = append(parts, "free on "+strings.Join(runs, ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// holderLabel names the holders of one refused run. An empty list is not a gap:
+// the kernel printed every covering record without an owning process, which is
+// what an OFD lock looks like.
+func holderLabel(pids []int) string {
+	switch len(pids) {
+	case 0:
+		return "no owning process"
+	case 1:
+		return fmt.Sprintf("pid %d", pids[0])
+	}
+	text := make([]string, len(pids))
+	for i, pid := range pids {
+		text[i] = strconv.Itoa(pid)
+	}
+	return "pids " + strings.Join(text, ", ")
 }
 
 // needsRangeLegend reports whether the report will show two range notations
