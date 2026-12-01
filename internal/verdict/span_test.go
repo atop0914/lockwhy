@@ -1,10 +1,19 @@
 package verdict
 
 import (
-	"os"
+	"embed"
 	"strings"
 	"testing"
 )
+
+// packageSources embeds the package's own source at compile time. Reading the
+// files from the working directory instead would make the assertion below
+// depend on where the test binary happens to be run from — and it *is* run from
+// elsewhere: `go test -c` plus `su nobody` is how this project checks the
+// non-root path.
+//
+//go:embed *.go
+var packageSources embed.FS
 
 // same reports whether two ranges describe the same bytes.
 func same(a, b Span) bool {
@@ -238,17 +247,19 @@ func assertRunsAreSeparate(t *testing.T, spans []Span) {
 // exactly one statement. A second one is how this project would acquire an
 // off-by-one it cannot see, so the count is asserted rather than reviewed.
 func TestOnlyOnePlaceConvertsThePrintedEnd(t *testing.T) {
-	entries, err := os.ReadDir(".")
+	entries, err := packageSources.ReadDir(".")
 	if err != nil {
-		t.Fatalf("read package directory: %v", err)
+		t.Fatalf("read the embedded package sources: %v", err)
 	}
 	total, where := 0, map[string]int{}
+	seen := 0
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		b, err := os.ReadFile(name)
+		seen++
+		b, err := packageSources.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
@@ -259,11 +270,13 @@ func TestOnlyOnePlaceConvertsThePrintedEnd(t *testing.T) {
 			total += n
 		}
 	}
+	if seen < 3 {
+		// A silent zero here would make the assertion below pass for the wrong
+		// reason, so the scan itself is checked first.
+		t.Fatalf("only %d non-test source file(s) were scanned; the embed is not seeing the package", seen)
+	}
 	if total != 1 || where["span.go"] != 1 {
 		t.Fatalf("the inclusive-to-half-open conversion appears %d time(s) in %v; it belongs in spanOf alone",
 			total, where)
-	}
-	if _, err := os.Stat("span.go"); err != nil {
-		t.Fatalf("the conversion is expected in span.go: %v", err)
 	}
 }
