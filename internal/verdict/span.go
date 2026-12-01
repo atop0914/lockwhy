@@ -2,6 +2,7 @@ package verdict
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -90,17 +91,165 @@ func spanOf(l locks.Lock) Span {
 	return Span{Start: l.Start, End: l.End + 1}
 }
 
-// overlap reports whether two ranges share at least one byte.
+// edge is one end of a range. EOF is +∞ rather than an offset: a Span whose
+// EndIsEOF is set has End == 0, and reading that zero as a byte offset would
+// turn "the whole file" into "one byte at the start" — the exact direction that
+// reports locked bytes as free.
+type edge struct {
+	at    int64
+	atEOF bool
+}
+
+func (s Span) lo() edge { return edge{at: s.Start} }
+
+func (s Span) hi() edge {
+	if s.EndIsEOF {
+		return edge{atEOF: true}
+	}
+	return edge{at: s.End}
+}
+
+// less orders two ends. +∞ is greater than every offset and equal to itself.
+func (e edge) less(o edge) bool {
+	if e.atEOF {
+		return false
+	}
+	if o.atEOF {
+		return true
+	}
+	return e.at < o.at
+}
+
+func (e edge) equal(o edge) bool {
+	if e.atEOF != o.atEOF {
+		return false
+	}
+	if e.atEOF {
+		return true
+	}
+	return e.at == o.at
+}
+
+// spanFrom builds a half-open range from two ends that are known to be ordered.
+// A lower end is always finite: if it were +∞ there would be no byte above it
+// for the range to cover.
+func spanFrom(lo, hi edge) Span {
+	if hi.atEOF {
+		return Span{Start: lo.at, EndIsEOF: true}
+	}
+	return Span{Start: lo.at, End: hi.at}
+}
+
+// empty reports whether a range covers no byte. Zero-length ranges cannot come
+// out of ParseSpan, but Span is exported, so every function here tolerates one
+// by dropping it instead of handing it back to a caller who would read it as a
+// free slice of the file.
+func (s Span) empty() bool {
+	if s.EndIsEOF {
+		return false
+	}
+	return s.End <= s.Start
+}
+
+// Intersect returns the bytes two ranges share.
 //
-// Adjacent ranges do not overlap: [0,10) and [10,20) are the first twenty bytes
-// split in two, and a lock on one does not stop a lock on the other. This is
-// the single easiest rule to get wrong, so it is stated as its own function.
+// Adjacent ranges share nothing: [0,10) and [10,20) are one file split in two,
+// so their intersection is empty. This is the rule most easily lost, and it now
+// lives only here — overlap is defined in terms of it.
+func Intersect(a, b Span) (Span, bool) {
+	lo := a.lo()
+	if lo.less(b.lo()) {
+		lo = b.lo()
+	}
+	hi := a.hi()
+	if b.hi().less(hi) {
+		hi = b.hi()
+	}
+	if !lo.less(hi) {
+		// Empty. Reported as "no range", never as a zero-length one: a caller
+		// holding [10,10) would print a free slice of width zero and a reader
+		// would believe there is room at byte 10.
+		return Span{}, false
+	}
+	return spanFrom(lo, hi), true
+}
+
+// overlap reports whether two ranges share at least one byte.
 func overlap(a, b Span) bool {
-	if !b.EndIsEOF && a.Start >= b.End {
-		return false
+	_, ok := Intersect(a, b)
+	return ok
+}
+
+// Merge sorts and coalesces a set of ranges, joining the ones that touch.
+//
+// Touching ranges are merged because [0,10) plus [10,20) describes one run of
+// twenty bytes; printing them apart would invite a reader to look for a gap
+// between byte 9 and byte 10, where there is none. Empty ranges are dropped.
+func Merge(spans []Span) []Span {
+	kept := make([]Span, 0, len(spans))
+	for _, s := range spans {
+		if s.empty() {
+			continue
+		}
+		kept = append(kept, s)
 	}
-	if !a.EndIsEOF && b.Start >= a.End {
-		return false
+	sort.SliceStable(kept, func(i, j int) bool {
+		if !kept[i].lo().equal(kept[j].lo()) {
+			return kept[i].lo().less(kept[j].lo())
+		}
+		return kept[i].hi().less(kept[j].hi())
+	})
+
+	out := make([]Span, 0, len(kept))
+	for _, s := range kept {
+		if len(out) == 0 {
+			out = append(out, s)
+			continue
+		}
+		last := &out[len(out)-1]
+		// last.hi() >= s.lo() means the two overlap or touch. The input is
+		// sorted by start, so last starts no later than s.
+		if !last.hi().less(s.lo()) {
+			if last.hi().less(s.hi()) {
+				last.End, last.EndIsEOF = s.End, s.EndIsEOF
+			}
+			continue
+		}
+		out = append(out, s)
 	}
-	return true
+	return out
+}
+
+// Subtract removes every cut from base and returns what is left: ranges in
+// ascending order that neither overlap each other nor touch.
+//
+// A cut that lies outside base changes nothing, and a cut that touches base
+// removes nothing — the bytes on either side of the boundary are still free.
+// When nothing is left the result is empty, not a zero-length range.
+func Subtract(base Span, cuts ...Span) []Span {
+	if base.empty() {
+		return nil
+	}
+	applied := make([]Span, 0, len(cuts))
+	for _, c := range cuts {
+		if inside, overlapped := Intersect(base, c); overlapped {
+			applied = append(applied, inside)
+		}
+	}
+	applied = Merge(applied)
+
+	var out []Span
+	cur := base.lo()
+	for _, c := range applied {
+		if cur.less(c.lo()) {
+			out = append(out, spanFrom(cur, c.lo()))
+		}
+		if cur.less(c.hi()) {
+			cur = c.hi()
+		}
+	}
+	if cur.less(base.hi()) {
+		out = append(out, spanFrom(cur, base.hi()))
+	}
+	return out
 }
