@@ -195,8 +195,19 @@ func TestEOFBehavesAsInfinity(t *testing.T) {
 // only way in is a struct literal, and every function here has to survive it.
 func TestEmptyRangesAreDroppedNotReturned(t *testing.T) {
 	degenerate := Span{Start: 10, End: 10}
+
+	// A lone zero-length range must disappear. Asserting only the case where it
+	// sits inside another run proves nothing: the touching-run merge absorbs it
+	// either way, and the first version of this test passed with the drop
+	// removed.
+	if got := Merge([]Span{degenerate}); len(got) != 0 {
+		t.Fatalf("a lone zero-length span survived Merge: %v", got)
+	}
+	if got := Merge([]Span{span(t, "0:10"), {Start: 20, End: 20}}); len(got) != 1 || !same(got[0], span(t, "0:10")) {
+		t.Fatalf("a zero-length span away from the others survived Merge: %v", got)
+	}
 	if merged := Merge([]Span{degenerate, span(t, "0:10")}); len(merged) != 1 || !same(merged[0], span(t, "0:10")) {
-		t.Fatalf("a zero-length span survived Merge: %v", merged)
+		t.Fatalf("a zero-length span at a boundary survived Merge: %v", merged)
 	}
 	if _, ok := Intersect(degenerate, span(t, "0:EOF")); ok {
 		t.Fatal("a zero-length span intersected something")
