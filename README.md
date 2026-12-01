@@ -54,6 +54,24 @@ That `free` is the point of the tool. A held `flock` does not stop your `fcntl`
 lock, and saying otherwise sends people hunting for a process that cannot be the
 cause.
 
+When part of the request is refused, the report says which bytes, by whom, and
+what is left. The free runs are written in the same notation `-span` takes, so
+they can be pasted back:
+
+```
+$ lockwhy -want posix:write -span 0:EOF db.lock
+db.lock  (device 0:129, inode 527982)
+  want POSIX WRITE [0,EOF)
+  blocked: 2 POSIX or OFDLCK record(s) in the byte-range lock space conflict with [0,EOF)
+    POSIX   WRITE pid 791            0..9
+    POSIX   WRITE pid 794            20..29
+  blocked on [0,10) by pid 791; blocked on [20,30) by pid 794; free on [10,20), [30,EOF)
+```
+
+A run belonging to a lock with no owning process says so instead of printing
+`-1`. The line appears only when the split was actually computed: a free or
+unknown answer grows no byte list.
+
 ## Why this exists
 
 `lsof` answers "who has this file open". It does not answer "who holds the lock,
@@ -102,12 +120,13 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 3 of 12. It reads the table, answers whether a lock you are about to take
-would be refused (in which lock space, by which records), and — with `-owners` —
-names the processes involved or says which of the three reasons stopped it.
-Ranges are compared as half-open intervals (`-span 0:10` is ten bytes) against
-records printed the way the kernel prints them, where the second number is the
-last locked byte.
+Day 4 of 12. It reads the table, answers whether a lock you are about to take
+would be refused (in which lock space, by which records, on which bytes), and —
+with `-owners` — names the processes involved or says which of the three reasons
+stopped it. Ranges are compared as half-open intervals (`-span 0:10` is ten
+bytes) against records printed the way the kernel prints them, where the second
+number is the last locked byte. A refused request is split into the runs that
+are blocked, attributed to a process, and the runs that are still free.
 
 Ownership has three certainties and the report keeps them apart: a name that was
 read, a name that was not (the process is gone, or its `/proc` entry is not

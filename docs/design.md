@@ -184,6 +184,25 @@ Adjacent ranges do not overlap: `[0,10)` and `[10,20)` are one file split in
 two. Read-read is the only combination that does not conflict; a held write lock
 refuses both readers and writers.
 
+#### A length of zero means "to the end of the file"
+
+`fcntl` reads `l_len == 0` as "from `l_start` to the end of the file, and to
+whatever the file grows to afterwards". It is not an empty range, and it is not
+a one-byte range.
+
+So `-span 5:5` is rejected as a usage error instead of being rewritten to
+`5:EOF`. Rewriting it would answer a different question than the one asked, and
+the caller would never find out that their "select nothing" had been read as
+"select everything from byte 5". The same reasoning applies one layer down: a
+record whose printed end is the maximum offset is refused by the parser rather
+than converted, because the kernel prints `EOF` for that case and the
+conversion would overflow.
+
+EOF is carried as +∞ through the range algebra rather than as a large number. A
+`Span` with `EndIsEOF` set still has `End == 0`, and any function that reads that
+zero as an offset turns "the whole file" into "one byte at the start" — the
+direction that reports locked bytes as free.
+
 ### 5.3 What a verdict assumes, and what it therefore cannot say
 
 - **Who is asking.** The answer is for a request from another process or
@@ -214,6 +233,54 @@ question the flock cannot affect.
 Waiters are never counted as holders. They are printed separately, because "you
 are queued behind #15" and "you hold #15" are different facts, and only the
 second one refuses anybody.
+
+### 5.5 Which bytes are in the way
+
+"Blocked: 3 records conflict" answers a question nobody asked. The question is
+which bytes of my request are refused, who refuses them, and what is left that I
+can still have. Answering it needs set arithmetic over ranges, not a predicate.
+
+Three functions, all pure, all in `internal/verdict/span.go`:
+
+| function | meaning |
+|---|---|
+| `Intersect(a, b)` | the bytes two ranges share, or "none" |
+| `Merge(spans)` | the same bytes, with runs that touch joined and empty ones dropped |
+| `Subtract(base, cuts...)` | what is left of `base`, ascending and neither overlapping nor touching |
+
+`overlap` — the predicate the verdict itself uses — is now defined as "Intersect
+found something", so the adjacency rule has exactly one home.
+
+Four decisions are worth recording, because each of them is a way to print a
+false sentence:
+
+- **Runs, not records.** A refused run is clipped to the request. A whole-file
+  lock against a ten-byte question refuses ten bytes; printing the record's own
+  range would tell the reader the rest of the file is unavailable too.
+- **One process's touching records are one run; two processes' are not.** Merging
+  across holders would attribute sixty bytes to a process that holds ten. The
+  report therefore groups by the pid the kernel printed and joins only within a
+  group, and the groups are re-sorted by offset so the line reads in file order.
+- **An empty answer is an empty list, never a zero-length run.** `[10,10)` reads
+  as a free byte, which is the opposite of what an empty result means. `Merge`
+  and `Subtract` drop such ranges on sight, even though the parser cannot
+  produce one: `Span` is exported.
+- **Nothing is printed unless it was computed.** `Partition` returns `ok == false`
+  for a free answer, an unknown answer, and for the self-contradictory case of a
+  blocked answer whose records do not touch the request. The report prints no
+  byte line at all in those cases. An empty free list beside a refusal reads as
+  "nothing is left"; an empty blocked list reads as "you can have it after all".
+
+The free runs are printed in the notation `-span` accepts, so they can be pasted
+back:
+
+```
+blocked on [0,10) by pid 791; blocked on [20,30) by pid 794; free on [10,20), [30,EOF)
+```
+
+`TestFreeRunsCanBeAskedBack` holds two real locks, reads the runs out of the
+rendered text rather than out of the numbers that produced them, and asks the
+kernel about each one again. That is the assertion this section is worth having.
 
 ## 6. Who is pid 791
 
