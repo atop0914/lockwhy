@@ -2,3 +2,5 @@
 /dist/
 *.test
 *.out
+# Local evidence: mutation runs, captured kernel output, scratch binaries.
+/.cache/
