@@ -274,6 +274,25 @@ func TestWriteLockOnAReadOnlyDescriptorIsNotAConflict(t *testing.T) {
 	}
 }
 
+// The trial must ask for exactly the bytes named. A length computed as an end
+// offset instead of a length would reach past the request, and reaching past it
+// is the direction that turns a free range into a refusal.
+func TestTrialAsksOnlyForTheBytesRequested(t *testing.T) {
+	p := tempFile(t)
+	h := startHolder(t, p, "posix:20:10")
+	defer h.release()
+	sys := System{Path: p, Now: fixedClock()}
+
+	// [10,20) ends one byte before the holder's [20,30) starts, so a trial
+	// that started at 10 with a length of 20 would overlap it and be refused.
+	next := Intent{Class: locks.ClassPOSIX, Access: locks.AccessWrite, Start: 10, End: 20}
+	for _, m := range []Mechanism{MechPOSIX, MechOFD} {
+		if a := sys.Try(m, next); a.Outcome != Succeeded {
+			t.Fatalf("%s reached past [10,20) and was refused: %s", m, a.Line())
+		}
+	}
+}
+
 // A request the encoder cannot express must be refused here, not turned into a
 // question about different bytes: fcntl reads a negative length as a range that
 // extends backwards from the start.
