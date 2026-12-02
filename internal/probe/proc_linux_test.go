@@ -274,6 +274,33 @@ func TestWriteLockOnAReadOnlyDescriptorIsNotAConflict(t *testing.T) {
 	}
 }
 
+// Every attempt must give its descriptor back. The lock is released either way,
+// because closing is what does it, so a leaked descriptor is invisible to the
+// table and only a count catches it — and a tool that asks in a loop must not
+// leak one per question.
+func TestTrialLeaksNoDescriptors(t *testing.T) {
+	p := tempFile(t)
+	sys := System{Path: p, Now: fixedClock()}
+	before := openFDs(t)
+	for i := 0; i < 5; i++ {
+		if a := sys.Try(MechPOSIX, writeTen); a.Outcome != Succeeded {
+			t.Fatalf("attempt %d did not succeed: %s", i, a.Line())
+		}
+	}
+	if after := openFDs(t); after != before {
+		t.Fatalf("five attempts left %d descriptor(s) behind (%d -> %d)", after-before, before, after)
+	}
+}
+
+func openFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatalf("read /proc/self/fd: %v", err)
+	}
+	return len(entries)
+}
+
 // The trial must ask for exactly the bytes named. A length computed as an end
 // offset instead of a length would reach past the request, and reaching past it
 // is the direction that turns a free range into a refusal.
