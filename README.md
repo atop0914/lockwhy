@@ -72,6 +72,31 @@ A run belonging to a lock with no owning process says so instead of printing
 `-1`. The line appears only when the split was actually computed: a free or
 unknown answer grows no byte list.
 
+`-probe` stops inferring and asks. It opens the file, takes the lock you named,
+and releases it straight away:
+
+```
+$ lockwhy -probe -want posix:write -span 10:20 db.lock
+db.lock  (device 0:127, inode 552462)
+  want POSIX WRITE [10,20)
+  free: no POSIX or OFDLCK record in the byte-range lock space conflicts with [10,20)
+  ...
+  confirmed: the kernel granted a real attempt, so this is a measurement and not only
+             an inference from the table
+  probe: F_SETLK write [10,20) at 12:44:46 → granted, then released
+  probe: F_OFD_SETLK write [10,20) at 12:44:46 → granted, then released
+  side effect: this process briefly held a write lock on [10,20) of this file and
+             released it; nothing was written and no other process was signalled
+```
+
+Two things it will not do. It will not turn a `blocked` into a `free`: the kernel
+grants a lock to the process that already holds it, so a granted trial beside a
+record means you are probably the holder, and clearing the record would be the
+one mistake this tool exists to prevent. And it will not count a failed attempt
+as a refusal — if the file cannot be opened, or the kernel rejects the call
+itself, the answer is "no evidence" and the verdict is left exactly as the table
+gave it.
+
 ## Why this exists
 
 `lsof` answers "who has this file open". It does not answer "who holds the lock,
@@ -120,7 +145,7 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 4 of 12. It reads the table, answers whether a lock you are about to take
+Day 5 of 12. It reads the table, answers whether a lock you are about to take
 would be refused (in which lock space, by which records, on which bytes), and —
 with `-owners` — names the processes involved or says which of the three reasons
 stopped it. Ranges are compared as half-open intervals (`-span 0:10` is ten
@@ -128,14 +153,19 @@ bytes) against records printed the way the kernel prints them, where the second
 number is the last locked byte. A refused request is split into the runs that
 are blocked, attributed to a process, and the runs that are still free.
 
+With `-probe` it also puts the question to the kernel: the requested lock is
+taken and released, and the report carries the mechanism, the instant, and the
+side effect. A refusal there is the only thing that can move an answer, and it
+moves it towards caution.
+
 Ownership has three certainties and the report keeps them apart: a name that was
 read, a name that was not (the process is gone, or its `/proc` entry is not
 readable), and a walk of `/proc` that found descriptors, found none, or did not
 finish. A pid is only comparable inside one pid namespace, so a table read via
 `-tables` is reported with a note that the names came from this machine.
 
-Not yet: byte-range algebra beyond overlap, an opt-in probe, the wait-for graph,
-and per-filesystem differences.
+Not yet: the wait-for graph, per-filesystem differences, machine-readable output,
+and a watch mode.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
@@ -155,3 +185,6 @@ tells you a file is unlocked when it is not.
 `-owners` never changes a code. It decorates an answer with who is involved, so a
 blocked lock stays `1` whether the name was read, refused, or the walk of `/proc`
 ran out of time.
+
+`-probe` can change a code in one direction only: a table that said `free` and a
+kernel that refuses the trial is a `1`. It can never turn a `1` into a `0`.

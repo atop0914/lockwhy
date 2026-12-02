@@ -107,6 +107,10 @@ loud:
 ```
 cmd/lockwhy          argv, exit codes, text
 internal/verdict     would this request be refused? pure, no OS calls
+internal/probe
+  probe.go           what one attempt established; pure, no syscalls
+  proc_linux.go      the only place that takes a lock
+  proc_other.go      compiles everywhere, refuses everywhere
 internal/owner
   owner.go           who is this pid, and does it still have the file open?
                      pure, no OS calls
@@ -131,6 +135,13 @@ out of budget — is a table-driven test against a fake that fails on purpose.
 `verdict` takes a parsed table and answers a question about it. It opens
 nothing, so its tests can be table-driven, and the tests that do use a real
 kernel do so through the CLI, where a helper process holds a real lock.
+
+`probe` follows the same split, with one difference that matters: it is the only
+package that changes a kernel object. `probe.go` decides what an attempt
+established and can only do so through an `Attempter` interface, so "the file
+could not be opened", "the kernel rejected the call", "the kernel refused the
+lock" and "the lock was taken and given back" are all table-driven tests.
+`proc_linux.go` only makes the calls.
 
 The device decoder is local (`splitDev`) because the standard library has no
 `Major`/`Minor` and the project has a zero-dependency promise. It is pinned by a
@@ -372,13 +383,111 @@ Measured: the same OFD lock reported as `pid 119 (holdofd) fd 4` when run as
 root, and as "the descriptor lookup is incomplete … gaps: 5 process(es) could not
 be read (permission denied)" when run as uid 65534, both exiting `1`.
 
-## 7. What this deliberately does not do
+## 7. Why a trial lock is the last step, and not the first
+
+The table is a written record. It is written by the kernel, which is the only
+party that knows, but it is still a record of what was true when it was read —
+and the question a user has is about *now*. `-probe` closes that gap by asking
+the kernel directly: it opens the file, requests the lock, and gives it back.
+
+It is the last step because it is the only step with a cost. Everything before it
+reads. A trial takes a real lock on the user's file, and on a file whose whole
+purpose is to be locked by someone, that is not a detail. So it is opt-in, it is
+printed, and it is bounded: one attempt per mechanism, released immediately,
+never repeated inside a run.
+
+### 7.1 What a trial establishes, and what it cannot
+
+A granted trial establishes one thing: at that instant, that request — that
+class, that access, that range — would have been granted. A refusal establishes
+that something refused it.
+
+Neither establishes **who**. A refusal is an errno; the kernel does not say which
+record stopped it. That is why the table comes first: the trial is a second
+witness to the answer the table gave, not a replacement for it, and both are
+printed with their own timestamps so a reader can see which one is older.
+
+### 7.2 Three outcomes, not two
+
+Most of the work in `probe.go` is refusing to call things refusals.
+
+Measured on `golang:1.25` / overlayfs, before this was written:
+
+| call | result |
+|---|---|
+| `F_WRLCK` on a descriptor opened `O_RDONLY` | `EBADF` |
+| `open(dir, O_RDWR)` then a write lock | `EISDIR`, from the open |
+| `flock(LOCK_EX)` on a descriptor opened `O_RDONLY` | succeeds |
+
+The first two are the same *shape* as a refusal — a syscall returned an errno
+instead of taking a lock — and neither is about other holders. The second one is
+the trap worth naming: `EACCES` from `open` means "this process may not ask", and
+`EACCES` from `F_SETLK` means "a conflicting lock exists". One errno, two
+meanings, decided by which call produced it. So the three outcomes are:
+
+- **refused** — the lock call, after a successful open, returned `EAGAIN` or
+  `EACCES`. Only this outcome prints "would block".
+- **no evidence** — never put to the kernel (the open failed), or put and
+  rejected for its own reasons (`EBADF`, `EINVAL`, `ENOLCK`). The errno is named
+  and disclaimed in the same breath.
+- **granted** — taken, released, and nothing left behind.
+
+The third row of the table is why a flock trial opens the file read-only: a
+`flock` trial asks a question that does not require write access, so asking it
+must not fail because the user could not write.
+
+### 7.3 The direction rule
+
+An attempt may move a verdict towards caution and never away from it. `free` plus
+a refusal becomes `blocked`, and the sentence carrying the verdict word is
+replaced rather than left behind. `blocked` plus a success stays `blocked`.
+
+This is not timidity, it is the measured behaviour of the kernel. With this
+process holding a POSIX write lock on `[0,10)`:
+
+| attempt | result |
+|---|---|
+| `F_SETLK` write `[0,10)` from another descriptor in the same process | succeeds |
+| `F_OFD_SETLK` write `[0,10)` from a new file description | `EAGAIN` |
+
+A process is never refused a POSIX lock it already holds. So a granted trial
+beside a record is the normal appearance of *you are the holder* — the most
+common reason someone asks this question — and treating it as a stale record
+would clear the very answer that explains their problem. The report says the two
+witnesses disagree and lets the reader weigh it.
+
+The same rule is why the two mechanisms are both tried for a byte range. They ask
+one space from two sides, so an agreement is stronger than either attempt, and a
+disagreement — one granted, one refused — is exactly what self-holding looks like
+from inside. The report says so instead of picking a winner.
+
+One more thing the trial does not do: run when the answer is already `unknown`.
+An unknown verdict exists because the context could not be established, and a
+single successful attempt would publish "free" with every caveat that made it
+unknown stripped away. The report says the flag was seen and why nothing was
+tried, which is the difference between "not asked" and "asked and got no answer".
+
+### 7.4 The lock must not outlive the answer
+
+The release is explicit — `LOCK_UN`, `F_UNLCK`, `F_OFD_SETLK` with `F_UNLCK` —
+and then the descriptor is closed, which is what actually guarantees it: a flock
+and an OFD lock belong to the description, and a POSIX lock is dropped when any
+descriptor on the file is closed. A release that fails is therefore a defect to
+report, not a leak to fear, and it gets its own sentence.
+
+Two assertions hold this, both against the kernel rather than a fake: the table
+is read again after a trial and must contain no record for the inode, and a flock
+trial is run twice in the same process — a `flock` taken twice by one process
+does conflict, so a leak would show up as a refusal on the second run.
+
+## 8. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.
-- **No lock-taking by default.** Probing changes the state being measured. When
-  a probe arrives it will be opt-in, will say which mechanism it used, and will
-  carry the time it ran and the warning that the state may have moved since.
+- **No lock-taking by default.** Probing changes the state being measured, so it
+  is opt-in, it names the mechanism it used, it carries the time it ran, and it
+  can only move the answer towards caution (§7). Nothing else in the program
+  takes a lock, and there is exactly one place that can start a trial.
 - **No `sysctl` advice.** The famous recipes (`tcp_tw_recycle`, mandatory
   locking) are either removed from modern kernels or dangerous.
 - **No claims about NFS.** `flock` on NFS is emulated over POSIX locks by the
