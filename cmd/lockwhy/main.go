@@ -44,8 +44,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	spanText := fs.String("span", "0:EOF", "byte range of the request as START:END, END may be EOF (half-open: 0:10 is ten bytes)")
 	ownersFlag := fs.Bool("owners", false,
 		"also report who each record belongs to: the task name of a pid the kernel named, and for a lock with no owning process, the descriptors that could hold it (reads /proc and walks every process)")
+	probeFlag := fs.Bool("probe", false,
+		"also put the same question to the kernel: open the file, take the requested lock and release it straight "+
+			"away. This is the only mode with a side effect, and it can only make the answer more careful: a refusal "+
+			"turns free into blocked, a success never turns blocked into free")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-owners] [-want CLASS[:ACCESS] [-span START:END]] <path>")
+		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-owners] [-probe] [-want CLASS[:ACCESS] [-span START:END]] <path>")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -67,6 +71,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	})
 	if *wantText == "" && spanGiven {
 		_, _ = fmt.Fprintln(stderr, "lockwhy: -span needs -want: a range on its own is not a request")
+		return exitUsage
+	}
+	// A trial lock exists to answer a question, and a trial with no question
+	// would take a lock on the user's file to learn nothing.
+	if *probeFlag && *wantText == "" {
+		_, _ = fmt.Fprintln(stderr, "lockwhy: -probe needs -want: a trial lock has to answer a question")
 		return exitUsage
 	}
 
@@ -108,6 +118,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	answer := verdict.Judge(tbl, target, want)
+	if *probeFlag {
+		answer = verdict.ApplyProbe(answer, trialEvidence(answer, path, want, *tablePath != ""))
+	}
 	if err := reportWant(stdout, target, answer, newAnnotator(*ownersFlag, *tablePath != "")); err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 		return exitUnknown

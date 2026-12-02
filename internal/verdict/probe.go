@@ -25,8 +25,13 @@ func ApplyProbe(a Answer, ev probe.Evidence) Answer {
 		// with no measured rules. One trial would replace that gap with an
 		// unqualified "free", and the caveat that made it unknown would be
 		// gone from the report.
-		a.reason("the attempt did not change this answer: it is unknown, and a verdict taken from a " +
-			"single trial would publish \"free\" while the evidence that made it unknown is missing")
+		//
+		// Only the reason for not asking is printed. An attempt that ran
+		// anyway is not evidence about an answer whose whole content is "the
+		// context is missing", so it is dropped rather than shown beside it.
+		if ev.Skipped != "" {
+			a.Reasons = append(a.Reasons, ev.Lines()...)
+		}
 		return a
 	}
 

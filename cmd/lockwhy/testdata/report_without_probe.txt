@@ -1,0 +1,10 @@
+TARGET  (device D, inode N)
+  want POSIX WRITE [0,30)
+  blocked: 2 POSIX or OFDLCK record(s) in the byte-range lock space conflict with [0,30)
+    POSIX   WRITE pid 791            0..9
+    POSIX   WRITE pid 794            20..29
+  blocked on [0,10) by pid 791; blocked on [20,30) by pid 794; free on [10,20)
+  the answer assumes the request comes from another process or another open file description; a process re-locking what it already holds is not refused
+  this covers every lock in the table at the moment it was read; a lock taken afterwards is not in it
+  ranges: the request is half-open [start,end); the kernel prints a record's last byte,
+          so a ten-byte lock at offset 0 appears as 0..9

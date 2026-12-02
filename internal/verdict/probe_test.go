@@ -12,8 +12,8 @@ import (
 var probeAt = time.Date(2026, 12, 2, 20, 33, 46, 0, time.UTC)
 
 func probeIntent(w Want) probe.Intent {
-	return probe.Intent{Class: w.Class, Access: w.Access, Start: w.Span.Start, End: w.Span.End,
-		EndIsEOF: w.Span.EndIsEOF}
+	return probe.Intent{Class: w.Class, Access: w.Access, Start: w.Start, End: w.End,
+		EndIsEOF: w.EndIsEOF}
 }
 
 func attemptOf(w Want, m probe.Mechanism, out probe.Outcome, code string) probe.Attempt {
@@ -115,19 +115,22 @@ func TestProbeIsNotAppliedToAnUnknown(t *testing.T) {
 		t.Fatalf("an unread table is not unknown: %v", a.Kind)
 	}
 
+	// An attempt that somehow ran must not be shown beside an unknown verdict:
+	// "granted" next to "unknown" reads as a free answer with a caveat.
 	got := ApplyProbe(a, evidenceOf(w, attemptOf(w, probe.MechPOSIX, probe.Succeeded, "")))
 	if got.Kind != Unknown {
 		t.Fatalf("a granted trial turned an unknown into %v", got.Kind)
 	}
-	if !hasReason(got, "the attempt did not change this answer") {
-		t.Fatalf("the refusal to use the attempt was not stated: %v", got.Reasons)
-	}
-	// The trial's own lines must not appear either: printing "granted" beside
-	// an unknown verdict reads as a free answer with a caveat.
 	for _, r := range got.Reasons {
 		if strings.HasPrefix(r, "probe:") {
 			t.Fatalf("an unused attempt was still printed: %q", r)
 		}
+	}
+
+	// The reason for not asking is printed, so the flag does not look ignored.
+	got = ApplyProbe(a, probe.Evidence{Skipped: "the answer is unknown"})
+	if !hasReason(got, "probe: not attempted, because the answer is unknown") {
+		t.Fatalf("the missing trial was not explained: %v", got.Reasons)
 	}
 }
 
