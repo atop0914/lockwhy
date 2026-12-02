@@ -4,8 +4,6 @@ package main
 
 import (
 	"embed"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +12,13 @@ import (
 
 //go:embed *.go
 var commandSources embed.FS
+
+// The captured report is embedded rather than read from a path: a test binary
+// produced with `go test -c` runs from wherever it is put, and a relative
+// os.ReadFile would then fail — or worse, succeed on a different file.
+//
+//go:embed testdata/report_without_probe.txt
+var capturedReport string
 
 // A trial lock with no question would take a lock on the user's file to learn
 // nothing, so the pair is required rather than inferred.
@@ -162,14 +167,9 @@ func TestReportWithoutProbeIsUnchanged(t *testing.T) {
 	if !strings.HasPrefix(out, p+"  (device ") {
 		t.Fatalf("the report does not start with the header this test normalises: %q", out)
 	}
-
-	golden, err := os.ReadFile(filepath.Join("testdata", "report_without_probe.txt"))
-	if err != nil {
-		t.Fatalf("read the captured report: %v", err)
-	}
 	got := normaliseHeader(out)
-	if got != string(golden) {
-		t.Fatalf("the table-only report changed.\n--- got ---\n%s\n--- want ---\n%s", got, golden)
+	if got != capturedReport {
+		t.Fatalf("the table-only report changed.\n--- got ---\n%s\n--- want ---\n%s", got, capturedReport)
 	}
 	if strings.Contains(got, "probe:") || strings.Contains(got, "side effect") {
 		t.Fatalf("the default report mentions the probe: %s", got)
