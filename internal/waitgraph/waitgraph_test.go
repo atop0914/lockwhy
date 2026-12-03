@@ -348,6 +348,40 @@ func TestAheadOfIsNarrow(t *testing.T) {
 	}
 }
 
+// The queue is per lock record, not per file. A waiter queued on a different
+// holder can have a range that overlaps yours and still not be ahead of you:
+// when the record that refuses you is released, your bytes are granted whatever
+// that other request is still waiting for.
+func TestAheadOfIgnoresAnotherLockOnTheSameFile(t *testing.T) {
+	tbl := fixture(t,
+		"1: POSIX  ADVISORY  WRITE 100 00:81:1000 0 9",     // A holds [0,10)
+		"2: POSIX  ADVISORY  WRITE 101 00:81:1000 20 29",   // B holds [20,30)
+		"2: -> POSIX  ADVISORY  WRITE 300 00:81:1000 0 29", // C queued behind B for [0,30)
+	)
+	g := Build(tbl)
+	byID := map[int]locks.Lock{}
+	for _, lk := range tbl.OnInode(devA, 1000) {
+		if !lk.Blocked {
+			byID[lk.ID] = lk
+		}
+	}
+	if len(byID) != 2 {
+		t.Fatalf("fixture has %d holders, want 2", len(byID))
+	}
+
+	// Refused by A only: C's range overlaps, C's queue does not.
+	if got := g.AheadOf([]locks.Lock{byID[1]}, verdict.Span{Start: 0, End: 10}); len(got) != 0 {
+		t.Fatalf("a request queued on another lock was put ahead: %v", pidsOf(got))
+	}
+	// The same waiter is ahead of a request refused by the lock it is actually
+	// queued on. Without this the assertion above would also pass on an
+	// implementation that never finds anything.
+	got := g.AheadOf([]locks.Lock{byID[2]}, verdict.Span{Start: 0, End: 30})
+	if len(got) != 1 || got[0].Waiter.PID != 300 {
+		t.Fatalf("ahead of the lock it is queued on: got %v want [300]", pidsOf(got))
+	}
+}
+
 func pidsOf(ws []Wait) []int {
 	out := make([]int, len(ws))
 	for i, w := range ws {
