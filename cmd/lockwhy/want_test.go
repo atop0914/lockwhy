@@ -28,6 +28,13 @@ func TestMain(m *testing.M) {
 		holdAndWait(mode)
 		return
 	}
+	// The queue tests need a process that is genuinely blocked, which is a
+	// different shape from a holder: it must not print ready until it holds
+	// something, and it must never return from the blocking call.
+	if path := os.Getenv("LOCKWHY_WAIT_BLOCK"); path != "" {
+		waitAndBlock()
+		return
+	}
 	os.Exit(m.Run())
 }
 

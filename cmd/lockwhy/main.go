@@ -18,6 +18,7 @@ import (
 	"github.com/atop0914/lockwhy/internal/locks"
 	"github.com/atop0914/lockwhy/internal/owner"
 	"github.com/atop0914/lockwhy/internal/verdict"
+	"github.com/atop0914/lockwhy/internal/waitgraph"
 )
 
 // Exit codes are part of the contract. 0 and 1 are answers, 2 is a bad
@@ -108,9 +109,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUnknown
 	}
 
+	// One read of the table feeds both answers. The queue is derived from the
+	// same lines the records came from, so a chain can never describe a state
+	// the records were not taken from.
+	graph := waitgraph.Build(tbl)
+
 	if *wantText == "" {
 		recs := tbl.OnInode(target.Dev, target.Inode)
-		if err := report(stdout, target, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != "")); err != nil {
+		if err := report(stdout, target, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
 			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 			return exitUnknown
 		}
@@ -121,7 +127,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *probeFlag {
 		answer = verdict.ApplyProbe(answer, trialEvidence(answer, path, want, *tablePath != ""))
 	}
-	if err := reportWant(stdout, target, answer, newAnnotator(*ownersFlag, *tablePath != "")); err != nil {
+	if err := reportWant(stdout, target, answer, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 		return exitUnknown
 	}
@@ -317,7 +323,7 @@ func printRecord(p *printer, indent string, r locks.Lock, n recordNote) {
 	}
 }
 
-func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an *annotator) error {
+func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an *annotator, g waitgraph.Graph) error {
 	p := &printer{w: w}
 	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
 
@@ -341,16 +347,26 @@ func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an 
 		}
 	}
 	p.printf("  %d record(s): %d holding, %d waiting\n", len(recs), holding, waiting)
+	if waitChains(p, g, tgt.Dev, tgt.Inode, "  ") {
+		p.printf("  this is the wait graph at the moment the table was read; a queue can drain or form after it\n")
+	}
 	if t := an.trailer(); t != "" {
 		p.printf("  %s\n", t)
 	}
 	return p.err
 }
 
-func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator) error {
+func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator, g waitgraph.Graph) error {
 	p := &printer{w: w}
 	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
 	p.printf("  want %s %s %s\n", a.Want.Class, a.Want.Access, a.Want.Span)
+
+	// Computed once, used twice: to describe the queue, and to decide whether
+	// the range legend is needed.
+	var ahead []waitgraph.Wait
+	if a.Kind == verdict.Blocked {
+		ahead = g.AheadOf(a.By, a.Want.Span)
+	}
 
 	if len(a.Reasons) > 0 {
 		p.printf("  %s\n", a.Reasons[0])
@@ -366,10 +382,13 @@ func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator) 
 			p.printf("  %s\n", line)
 		}
 	}
+	if len(ahead) > 0 {
+		printQueueNote(p, g, ahead, "  ")
+	}
 	for _, reason := range a.Reasons[min(1, len(a.Reasons)):] {
 		p.printf("  %s\n", reason)
 	}
-	if needsRangeLegend(a) {
+	if needsRangeLegend(a) || anyFiniteRange(ahead) {
 		// Two notations meet here. Hiding the difference would leave the
 		// reader to discover the off-by-one on their own.
 		p.printf("  ranges: the request is half-open [start,end); the kernel prints a record's last byte,\n")
