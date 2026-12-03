@@ -91,6 +91,14 @@ func spanOf(l locks.Lock) Span {
 	return Span{Start: l.Start, End: l.End + 1}
 }
 
+// RecordSpan converts a printed record to the half-open form, for callers
+// outside this package.
+//
+// It is a name for spanOf, not a second implementation: the rule that a printed
+// end is the last byte lives in one place, and anything outside that compares a
+// record with a request has to go through it.
+func RecordSpan(l locks.Lock) Span { return spanOf(l) }
+
 // edge is one end of a range. EOF is +∞ rather than an offset: a Span whose
 // EndIsEOF is set has End == 0, and reading that zero as a byte offset would
 // turn "the whole file" into "one byte at the start" — the exact direction that
