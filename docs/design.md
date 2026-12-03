@@ -480,7 +480,112 @@ is read again after a trial and must contain no record for the inode, and a floc
 trial is run twice in the same process — a `flock` taken twice by one process
 does conflict, so a leak would show up as a refusal on the second run.
 
-## 8. What this deliberately does not do
+## 8. One table draws one instant's queue
+
+The table says who holds what. The question a stuck reader has is a relation:
+who is ahead of me, and what is that process waiting for. That relation is not
+a column — it is one convention, and the whole section rests on having measured
+it rather than assumed it.
+
+### 8.1 The convention, measured
+
+A blocked record carries the id of the record it is queued behind, not its own
+fresh id. Measured twice, with different classes and real processes:
+
+| holder line | blocked line |
+|---|---|
+| `36: FLOCK ADVISORY WRITE 8 00:81:553674 0 EOF` | `36: -> FLOCK ADVISORY WRITE 12 00:81:553674 0 EOF` |
+| `14: POSIX ADVISORY WRITE 750 00:81:553681 0 9` | `14: -> POSIX ADVISORY WRITE 756 00:81:553681 0 9` |
+
+Same id, same class, same access, same range; the pid changes and is the
+*waiter's*. So the edge is: waiter record → the holding record with the same id.
+Nothing else is needed, and nothing else may be used: pairing by inode would
+join two different queues on one file, and pairing by pid would make every
+process its own predecessor.
+
+The parser already refuses to trust this blindly. `WaitsOn` is stored apart from
+`ID` so that a kernel which starts printing a different number shows up as a
+mismatch. When it does, this layer draws no edge at all: an unmeasured shape
+becomes `Unpaired` and the graph is incomplete, because choosing either number
+would publish an edge nobody observed.
+
+### 8.2 A node is a record, not an (id, pid)
+
+The plan for this section said to key nodes on `Lock.ID` + `Lock.PID`. A
+measurement killed that: two descriptors of the same file in one process, first
+`flock` taken, second `flock` blocking —
+
+```
+1: FLOCK  ADVISORY  WRITE 786 00:81:554078 0 EOF
+1: -> FLOCK  ADVISORY  WRITE 786 00:81:554078 0 EOF
+```
+
+Same id, same pid, two lines, and *this* is the case the feature exists to
+report. Keyed on (id, pid) the holder and its waiter collapse into one node and
+the self-wait disappears into a self-loop on an otherwise ordinary record.
+Nodes are keyed by their position in the table instead, and the walk reports the
+self-wait as its own outcome rather than as a loop of two.
+
+It also settles what "process" means here: `/proc/locks` prints one pid per
+thread group. A self-wait may be two threads, one of which holds the descriptor
+the other is blocked on, in which case nothing is stuck. The report says so;
+calling it a deadlock would be a guess dressed as a finding.
+
+### 8.3 Four holes, four names
+
+Every one of these could be filled by guessing, and each guess names the wrong
+process:
+
+| shape | name | what the report says |
+|---|---|---|
+| no holding record with that id | `NoHolder` | the queue is invisible; "no loop" says nothing about it |
+| more than one | `AmbiguousHolder` | two records claim the id; neither is chosen |
+| id ≠ the id it waits on | `Unpaired` | the convention changed; no edge drawn |
+| holder named no process (OFD) | `PairedUnnamed` | the queue ends at an open file description |
+
+`Graph.Complete` is true only when every blocked record was paired with exactly
+one holding record. It is false for a nil table too: a table that was not read
+must not produce a graph that claims to have looked.
+
+### 8.4 A loop is not a deadlock
+
+The walk reports `pid 285 -> pid 290 -> pid 285` and then says: as of this read
+none of these requests can be granted, and one read says nothing about how long
+this has lasted or how it ends. The word "deadlock" does not appear in the
+package, the report, or the tests — a test asserts its absence from real output.
+
+The distinction is not pedantry. At that instant the loop is real and neither
+request can be granted: each is blocked, and each holds what the other needs.
+What a single read cannot show is duration, whether a third party is about to
+release something, or whether one of the processes is about to time out. Users
+act on that difference by killing things, so the report states the instant and
+declines the diagnosis.
+
+Two smaller consequences of the same rule:
+
+- A process queued for several locks is followed down one branch: the branch
+  that closes a loop if any does, otherwise the smallest lock id. The count of
+  branches not taken is printed on the step. Without the cycle preference, a
+  loop reachable only through the second lock would be sorted away silently.
+- A queue longer than sixteen hops is cut and said to be cut. Printing sixteen
+  hops and stopping would read as "the queue ends here".
+
+### 8.5 Empty, and what empty means
+
+No queue section is printed when the file has no blocked record. That is not a
+claim that nobody is waiting anywhere — this report is about one file — and an
+empty chain is not evidence of anything. It is simply nothing to draw, and the
+documentation says so instead of the report printing a sentence about silence.
+
+The queue note in `-want` mode is narrower still. It appears only when the
+request is refused, and only for requests already queued on *the record that
+refuses it* (same id) with overlapping bytes. A queued request on a neighbouring
+lock of the same file is not ahead of you, a request on adjacent bytes is not
+ahead of you, and a waiter in the other lock space never competes with you at
+all. Each of those is a test, because the natural implementation — "any waiter
+on this inode" — overstates the queue three different ways.
+
+## 9. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.

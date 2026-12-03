@@ -72,6 +72,47 @@ A run belonging to a lock with no owning process says so instead of printing
 `-1`. The line appears only when the split was actually computed: a free or
 unknown answer grows no byte list.
 
+The queue is followed, not just counted. A blocked record is queued behind the
+record whose id it carries, and that record's owner is the process in front of
+it — so the report names a process instead of a lock id:
+
+```
+$ lockwhy /var/lib/app/db.lock
+/var/lib/app/db.lock  (device 0:127, inode 524609)
+  FLOCK   WRITE pid 77             0..EOF
+  FLOCK   WRITE pid 81             0..EOF  (waiter, queued behind #14)
+  2 record(s): 1 holding, 1 waiting
+  wait: pid 81 is queued for FLOCK WRITE 0..EOF behind pid 77
+    pid 77 holds it and is not queued for anything else in this table
+  this is the wait graph at the moment the table was read; a queue can drain or form after it
+```
+
+When the queue closes on itself the report draws the loop, and then refuses to
+call it a deadlock:
+
+```
+  wait: pid 81 is queued for FLOCK WRITE 0..EOF behind pid 77
+    pid 77 is itself queued for FLOCK WRITE 0..EOF (0:127:524610) behind pid 81
+    loop: pid 77 -> pid 81 -> pid 77
+    each is waiting for a lock the other holds. As of this read none of these requests
+    can be granted; one read says nothing about how long this has lasted, or how it ends
+```
+
+That refusal is the point. One read of one table shows an instant; it cannot
+show how long a loop has existed or whether something is about to release. A
+process queued for a lock it holds itself is reported as its own shape, because
+the kernel prints one pid per thread group and that may be two threads.
+
+Asking for a lock that is refused also tells you where you would land:
+
+```
+  queue: 1 request(s) are already queued on this lock; yours would join behind them
+```
+
+Only requests queued on the very lock that refuses you, on overlapping bytes,
+count. A waiter on a neighbouring lock, a waiter on adjacent bytes, and a waiter
+in the other lock space are all *not* ahead of you, and none of them is counted.
+
 `-probe` stops inferring and asks. It opens the file, takes the lock you named,
 and releases it straight away:
 
@@ -145,13 +186,14 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 5 of 12. It reads the table, answers whether a lock you are about to take
-would be refused (in which lock space, by which records, on which bytes), and —
-with `-owners` — names the processes involved or says which of the three reasons
-stopped it. Ranges are compared as half-open intervals (`-span 0:10` is ten
-bytes) against records printed the way the kernel prints them, where the second
-number is the last locked byte. A refused request is split into the runs that
-are blocked, attributed to a process, and the runs that are still free.
+Day 6 of 12. It reads the table, answers whether a lock you are about to take
+would be refused (in which lock space, by which records, on which bytes), names
+the processes involved or says which of the three reasons stopped it, and
+follows the queue behind a lock to say who is ahead and what they are waiting
+for. Ranges are compared as half-open intervals (`-span 0:10` is ten bytes)
+against records printed the way the kernel prints them, where the second number
+is the last locked byte. A refused request is split into the runs that are
+blocked, attributed to a process, and the runs that are still free.
 
 With `-probe` it also puts the question to the kernel: the requested lock is
 taken and released, and the report carries the mechanism, the instant, and the
@@ -164,8 +206,7 @@ readable), and a walk of `/proc` that found descriptors, found none, or did not
 finish. A pid is only comparable inside one pid namespace, so a table read via
 `-tables` is reported with a note that the names came from this machine.
 
-Not yet: the wait-for graph, per-filesystem differences, machine-readable output,
-and a watch mode.
+Not yet: per-filesystem differences, machine-readable output, and a watch mode.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
