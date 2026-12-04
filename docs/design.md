@@ -330,6 +330,23 @@ empty". A name that would break the line — a newline, a parenthesis — is pri
 quoted, because replacing the offending bytes would print a name the kernel never
 held.
 
+`comm` is a label on a **thread**, and `/proc/<pid>/comm` is the thread group
+leader's. A program may give every thread its own name, but the pid in the table
+is the thread group, so the leader's name is the one that answers "which
+process" — and a report that said "pid 791 (ioworker-3)" would be answering a
+question the table did not ask. The label is what it is; nothing here pretends a
+renamed worker thread is the process.
+
+The same fact catches anything that *sets* a name. `prctl(PR_SET_NAME)` renames
+the thread that calls it, and Go runs a goroutine wherever the scheduler likes,
+so a test helper that renamed "itself" sometimes renamed a worker and left
+`/proc/self/comm` reading the binary's name — measured here: from a worker
+thread, prctl leaves `/proc/self/comm` at `pc3` while `/proc/thread-self/comm`
+carries the new name. Writing `/proc/<pid>/task/<pid>/comm` names the leader
+from any thread; the tests do that and read it back, so a name that did not
+land is an error naming both values instead of an assertion failing somewhere
+downstream.
+
 ### 6.3 For a lock with no process, the question changes
 
 `-1` is a complete answer: no process owns this lock. What a reader then wants is
