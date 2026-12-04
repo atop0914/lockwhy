@@ -608,7 +608,16 @@ avoiding.
 
 `ext` is deliberately not `ext4`: ext2, ext3 and ext4 share one magic, so the
 table cannot tell them apart and a report claiming ext4 would be inventing a
-detail.
+detail. Nobody else can name it either — util-linux prints `ext2/ext3` for the
+same magic, while a mount table prints whatever the mount says (`ext4`). The
+naming test therefore compares the *magic* with `stat -f -c %t` exactly, and
+allows the name to differ only for `0xef53` and only against that written-down
+list of aliases. Loosening the comparison for every filesystem would have hidden
+a real disagreement.
+
+That exception was not theoretical: the machine this was written on has no ext
+filesystem at all, so the mismatch first appeared on the CI runner, whose
+workspace is ext4.
 
 ### 9.2 The merge, measured on 9p rather than assumed from NFS
 

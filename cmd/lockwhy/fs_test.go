@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,8 +59,20 @@ func fileIn(t *testing.T, dir string) string {
 }
 
 // The report has to name the filesystem it weighed, because the reader's next
-// question is whether these rules apply to them. The name comes from statfs, so
-// this checks the name against statfs's own answer rather than against itself.
+// question is whether these rules apply to them. The name comes from the magic
+// statfs reports, so this compares against statfs's own answer rather than
+// against itself: the magic must agree exactly, and the name must agree with
+// the name util-linux prints.
+//
+// One magic cannot satisfy the second check with a single word. ext2, ext3 and
+// ext4 share 0xef53, so util-linux prints "ext2/ext3" while the report says
+// "ext" -- see docs/design.md 9.1. The exception is written down here, as a
+// list of names for that one magic, instead of loosening the comparison for
+// every filesystem.
+var sharedMagicAliases = map[int64][]string{
+	0xef53: {"ext2/ext3", "ext4"}, // ext2/3/4 share one magic; a mount table says ext4
+}
+
 func TestReportNamesTheFilesystemItRead(t *testing.T) {
 	statPath, statErr := exec.LookPath("stat")
 	for _, dir := range filesystemDirs(t) {
@@ -78,12 +91,33 @@ func TestReportNamesTheFilesystemItRead(t *testing.T) {
 			// coreutils is not here; the statfs comparison above still ran.
 			continue
 		}
-		raw, err := exec.Command(statPath, "-f", "-c", "%T", dir).Output()
+		raw, err := exec.Command(statPath, "-f", "-c", "%t %T", dir).Output()
 		if err != nil {
 			t.Fatalf("stat -f %s: %v", dir, err)
 		}
-		if got := strings.TrimSpace(string(raw)); got != fs.Label() {
-			t.Errorf("%s: report says %q, stat -f says %q", dir, fs.Label(), got)
+		fields := strings.Fields(strings.TrimSpace(string(raw)))
+		if len(fields) < 2 {
+			t.Fatalf("stat -f %s printed %q", dir, raw)
+		}
+		magic, err := strconv.ParseUint(fields[0], 16, 64)
+		if err != nil {
+			t.Fatalf("stat -f %s printed magic %q: %v", dir, fields[0], err)
+		}
+		if int64(magic) != fs.Magic {
+			t.Errorf("%s: report read magic 0x%x, stat -f says 0x%x", dir, fs.Magic, magic)
+		}
+		name := strings.Join(fields[1:], " ")
+		if name == fs.Label() {
+			continue
+		}
+		known := false
+		for _, alias := range sharedMagicAliases[fs.Magic] {
+			if alias == name {
+				known = true
+			}
+		}
+		if !known {
+			t.Errorf("%s: report says %q, stat -f says %q", dir, fs.Label(), name)
 		}
 	}
 }
