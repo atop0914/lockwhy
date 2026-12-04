@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/atop0914/lockwhy/internal/fsinfo"
 	"github.com/atop0914/lockwhy/internal/locks"
 	"github.com/atop0914/lockwhy/internal/owner"
 	"github.com/atop0914/lockwhy/internal/verdict"
@@ -114,9 +115,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// the records were not taken from.
 	graph := waitgraph.Build(tbl)
 
+	// Which filesystem the file lives on decides how far the records can be
+	// read. It is measured here, from the path the user named, because that is
+	// where the lock would be taken - not from where a -tables fixture came.
+	where := fsinfo.Lookup(path)
+
 	if *wantText == "" {
 		recs := tbl.OnInode(target.Dev, target.Inode)
-		if err := report(stdout, target, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
+		if err := report(stdout, target, where, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
 			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 			return exitUnknown
 		}
@@ -127,7 +133,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *probeFlag {
 		answer = verdict.ApplyProbe(answer, trialEvidence(answer, path, want, *tablePath != ""))
 	}
-	if err := reportWant(stdout, target, answer, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
+	// After the probe: a refused trial is a measurement, and it must not be
+	// undone by what the filesystem does to the table's silence. Only a
+	// remaining free can still be lowered here.
+	answer = verdict.ApplyFilesystem(answer, where)
+	if err := reportWant(stdout, target, where, answer, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 		return exitUnknown
 	}
@@ -323,9 +333,9 @@ func printRecord(p *printer, indent string, r locks.Lock, n recordNote) {
 	}
 }
 
-func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an *annotator, g waitgraph.Graph) error {
+func report(w io.Writer, tgt locks.Target, where fsinfo.Info, source string, recs []locks.Lock, an *annotator, g waitgraph.Graph) error {
 	p := &printer{w: w}
-	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
+	p.printf("%s  (device %s, inode %d, %s)\n", tgt.Path, tgt.Dev, tgt.Inode, where.Label())
 
 	if len(recs) == 0 {
 		// Say what was read and what it does not cover. "No records" is a
@@ -356,9 +366,9 @@ func report(w io.Writer, tgt locks.Target, source string, recs []locks.Lock, an 
 	return p.err
 }
 
-func reportWant(w io.Writer, tgt locks.Target, a verdict.Answer, an *annotator, g waitgraph.Graph) error {
+func reportWant(w io.Writer, tgt locks.Target, where fsinfo.Info, a verdict.Answer, an *annotator, g waitgraph.Graph) error {
 	p := &printer{w: w}
-	p.printf("%s  (device %s, inode %d)\n", tgt.Path, tgt.Dev, tgt.Inode)
+	p.printf("%s  (device %s, inode %d, %s)\n", tgt.Path, tgt.Dev, tgt.Inode, where.Label())
 	p.printf("  want %s %s %s\n", a.Want.Class, a.Want.Access, a.Want.Span)
 
 	// Computed once, used twice: to describe the queue, and to decide whether
