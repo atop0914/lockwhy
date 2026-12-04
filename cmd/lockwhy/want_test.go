@@ -9,12 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"unsafe"
 )
 
 // fcntlCommandOFDSetLK is F_OFD_SETLK (0x25). The standard library's syscall
@@ -53,16 +51,12 @@ func holdAndWait(mode string) {
 	// mismatch instead of quietly matching something else.
 	named := ""
 	if name := os.Getenv("LOCKWHY_HOLD_NAME"); name != "" {
-		if err := setTaskName(name); err != nil {
+		got, err := setTaskName(name)
+		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "helper: set task name: %v\n", err)
 			os.Exit(1)
 		}
-		b, err := os.ReadFile("/proc/self/comm")
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "helper: read own comm: %v\n", err)
-			os.Exit(1)
-		}
-		named = " " + strings.TrimSpace(string(b))
+		named = " " + got
 	}
 	if _, err := fmt.Println("ready" + named); err != nil {
 		os.Exit(1)
@@ -70,23 +64,33 @@ func holdAndWait(mode string) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 }
 
-// prSetName is PR_SET_NAME: an option number, not a syscall number, so it is
-// the same value on every architecture.
-const prSetName = 15
-
-// setTaskName renames the calling thread, which is what /proc/<pid>/comm shows
-// for the thread group leader. The goroutine is pinned because comm belongs to
-// the thread, and the main goroutine only starts on the leader.
-func setTaskName(name string) error {
-	runtime.LockOSThread()
-	p, err := syscall.BytePtrFromString(name)
+// setTaskName makes /proc/<pid>/comm hold name and returns what the kernel
+// reports having kept, so a rename that did not take is a failure here rather
+// than a puzzling assertion later.
+//
+// comm is a label on a *thread*, and /proc/<pid>/comm is the thread group
+// leader's. prctl(PR_SET_NAME) renames whichever thread happens to run the
+// call, and Go gives no guarantee that this goroutine is on the leader — the
+// helper opens a file and takes a lock first, and a syscall is enough to have
+// the goroutine resumed on another M. Measured: prctl from a worker thread
+// leaves /proc/self/comm at the binary's name while /proc/thread-self/comm
+// carries the new one, which is how this helper once reported
+// "ready lockwhy.test" on CI. Writing the leader's own comm entry has no such
+// dependency: any thread in the group may write it (same_thread_group).
+func setTaskName(name string) (string, error) {
+	entry := fmt.Sprintf("/proc/self/task/%d/comm", os.Getpid())
+	if err := os.WriteFile(entry, []byte(name), 0); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile("/proc/self/comm")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, _, errno := syscall.Syscall(syscall.SYS_PRCTL, prSetName, uintptr(unsafe.Pointer(p)), 0); errno != 0 {
-		return errno
+	got := strings.TrimSpace(string(b))
+	if got != name {
+		return got, fmt.Errorf("%s was written with %q, the kernel kept %q", entry, name, got)
 	}
-	return nil
+	return got, nil
 }
 
 func hold(path, mode string) error {
