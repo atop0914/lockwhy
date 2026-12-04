@@ -6,7 +6,7 @@ lock table.
 
 ```
 $ lockwhy /var/lib/app/db.lock
-/var/lib/app/db.lock  (device 0:127, inode 524609)
+/var/lib/app/db.lock  (device 0:127, inode 524609, ext)
   FLOCK   WRITE pid 77             0..EOF
   FLOCK   WRITE pid 81             0..EOF  (waiter, queued behind #14)
   2 record(s): 1 holding, 1 waiting
@@ -22,7 +22,7 @@ A lock nobody owns is said plainly, because that is a real answer and not a gap:
 
 ```
 $ lockwhy -want flock -owners db.lock
-db.lock  (device 0:129, inode 527982)
+db.lock  (device 0:129, inode 527982, ext)
   want FLOCK WRITE [0,EOF)
   blocked: 1 FLOCK record(s) in the flock lock space conflict with [0,EOF)
     FLOCK   WRITE pid 216 (nginx)   0..EOF
@@ -44,7 +44,7 @@ had to look in:
 
 ```
 $ lockwhy -want posix:write db.lock
-db.lock  (device 0:129, inode 527982)
+db.lock  (device 0:129, inode 527982, ext)
   want POSIX WRITE [0,EOF)
   free: no record in the byte-range lock space conflicts with [0,EOF)
   ignored: 1 record sits in the other lock space (FLOCK); a flock and a byte-range lock do not conflict
@@ -60,7 +60,7 @@ they can be pasted back:
 
 ```
 $ lockwhy -want posix:write -span 0:EOF db.lock
-db.lock  (device 0:129, inode 527982)
+db.lock  (device 0:129, inode 527982, ext)
   want POSIX WRITE [0,EOF)
   blocked: 2 POSIX or OFDLCK record(s) in the byte-range lock space conflict with [0,EOF)
     POSIX   WRITE pid 791            0..9
@@ -78,7 +78,7 @@ it — so the report names a process instead of a lock id:
 
 ```
 $ lockwhy /var/lib/app/db.lock
-/var/lib/app/db.lock  (device 0:127, inode 524609)
+/var/lib/app/db.lock  (device 0:127, inode 524609, ext)
   FLOCK   WRITE pid 77             0..EOF
   FLOCK   WRITE pid 81             0..EOF  (waiter, queued behind #14)
   2 record(s): 1 holding, 1 waiting
@@ -118,7 +118,7 @@ and releases it straight away:
 
 ```
 $ lockwhy -probe -want posix:write -span 10:20 db.lock
-db.lock  (device 0:127, inode 552462)
+db.lock  (device 0:127, inode 552462, ext)
   want POSIX WRITE [10,20)
   free: no POSIX or OFDLCK record in the byte-range lock space conflicts with [10,20)
   ...
@@ -186,7 +186,7 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 6 of 12. It reads the table, answers whether a lock you are about to take
+Day 7 of 12. It reads the table, answers whether a lock you are about to take
 would be refused (in which lock space, by which records, on which bytes), names
 the processes involved or says which of the three reasons stopped it, and
 follows the queue behind a lock to say who is ahead and what they are waiting
@@ -195,10 +195,29 @@ against records printed the way the kernel prints them, where the second number
 is the last locked byte. A refused request is split into the runs that are
 blocked, attributed to a process, and the runs that are still free.
 
+The report also names the filesystem it read, because the rules above were
+measured on local Linux filesystems and do not hold everywhere:
+
+```
+$ lockwhy -want flock db.lock
+db.lock  (device 0:111, inode 12666373952245374, v9fs)
+  want FLOCK WRITE [0,EOF)
+  unknown: this file is on v9fs, where flock and byte-range locks are one space: the kernel
+           records a flock as a POSIX record, so the table cannot tell your flock from
+           somebody's fcntl lock, and "free" is not an answer this tool will give here
+```
+
+That `unknown` is the tool working. On a filesystem that folds the two spaces
+into one (9p, NFS), a held `flock` is printed as a POSIX record, so the table
+alone would report no `FLOCK` line and call the file free while somebody holds
+it. A `blocked` is never lowered, and on a measured filesystem nothing is added:
+a caveat printed everywhere is a caveat printed nowhere.
+
 With `-probe` it also puts the question to the kernel: the requested lock is
 taken and released, and the report carries the mechanism, the instant, and the
 side effect. A refusal there is the only thing that can move an answer, and it
-moves it towards caution.
+moves it towards caution. It runs before the filesystem adjustment, so a
+refused trial is never replaced by a softer sentence.
 
 Ownership has three certainties and the report keeps them apart: a name that was
 read, a name that was not (the process is gone, or its `/proc` entry is not
@@ -206,7 +225,7 @@ readable), and a walk of `/proc` that found descriptors, found none, or did not
 finish. A pid is only comparable inside one pid namespace, so a table read via
 `-tables` is reported with a note that the names came from this machine.
 
-Not yet: per-filesystem differences, machine-readable output, and a watch mode.
+Not yet: machine-readable output, and a watch mode.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.

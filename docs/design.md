@@ -585,7 +585,90 @@ ahead of you, and a waiter in the other lock space never competes with you at
 all. Each of those is a test, because the natural implementation — "any waiter
 on this inode" — overstates the queue three different ways.
 
-## 9. What this deliberately does not do
+## 9. Which filesystem the rules were measured on
+
+Every rule in §2 was measured on a local Linux filesystem: overlayfs, and then
+tmpfs when the two were compared. That is a smaller claim than it looks, and
+the report now says so in its first line, because the reader's next question —
+does this apply to me — is answered by the filesystem, not by the tool.
+
+### 9.1 Three classes, and the zero value is the least trusting
+
+| class | meaning | what a `free` becomes |
+|---|---|---|
+| `measured` | overlayfs, tmpfs, ext, xfs, btrfs | unchanged |
+| `merged` | v9fs, nfs | `unknown` |
+| `unverified` | everything else, including an unknown magic | `unknown` |
+
+The class comes from the magic `statfs` reports, mapped in one table
+(`internal/fsinfo`). An unrecognised magic is printed as its hexadecimal value.
+Naming a guess — "probably zfs" — would be read as evidence that somebody
+checked, which is the failure mode this project spends most of its code
+avoiding.
+
+`ext` is deliberately not `ext4`: ext2, ext3 and ext4 share one magic, so the
+table cannot tell them apart and a report claiming ext4 would be inventing a
+detail.
+
+### 9.2 The merge, measured on 9p rather than assumed from NFS
+
+The folklore claim is about NFS: the server emulates `flock` with byte-range
+locks, so the two spaces become one. No NFS mount was available here, and this
+project does not write down what it has not watched. A 9p mount was available,
+and it turns out to do exactly the same thing:
+
+```
+$ flock -x f1 -c 'sleep 3' &        # a real flock, held
+$ grep ":12666373952245374 " /proc/locks
+48: POSIX  ADVISORY  WRITE 92 00:6f:12666373952245374 0 EOF
+```
+
+There is no `FLOCK` word anywhere: the kernel recorded the `flock` as a POSIX
+record. A shared `flock` comes back as `POSIX READ`, and an `F_OFD_SETLK` stays
+`OFDLCK` with pid `-1`, so only the flock class moved.
+
+That makes 9p `merged`, and it makes the flagship answer wrong there in the
+dangerous direction: ask `-want flock` while somebody holds a `flock`, and the
+table shows no `FLOCK` record, so a checker that only consults the table says
+`free`. `ApplyFilesystem` therefore lowers a `free` on such a filesystem to
+`unknown` and says why. A `blocked` stays `blocked`: the record that refuses you
+is a record, whatever the filesystem folds.
+
+The mechanism is filed by name, so a reader can tell which claim rests on a
+measurement (9p, here) and which rests on documentation (NFS, not measured here).
+Both are `merged` because the merge is the part that would hurt.
+
+### 9.3 What the matrix asserts on each class
+
+One test runs the same three pairings on every filesystem this machine can put a
+file on — the temp dir, `/dev/shm`, and the working directory, which here is the
+9p mount — and the expectation changes with the class:
+
+| held | asking | `measured` | `merged` |
+|---|---|---|---|
+| POSIX write 0..9 | `-want posix:write -span 0:10` | blocked | blocked |
+| OFD write | `-want posix:write` | blocked | blocked |
+| `flock` exclusive | `-want flock` | blocked | **unknown** |
+| `flock` exclusive | `-want posix:write` | free | **blocked** |
+
+The last row is the merge seen from the other side, and asserting the local
+answer everywhere would have made the test agree with the bug: on 9p a held
+flock *is* a byte-range record, so the byte-range question is refused.
+
+A filesystem that is neither class gets no `free` answer either. Which space a
+`flock` lands in on an unmeasured filesystem is not something this project has
+watched happen, and the direction rule (§7.3) does not allow guessing in the
+optimistic direction.
+
+### 9.4 Why the adjustment runs after the probe
+
+A refused trial is a measurement; the table's silence is an inference. So the
+order is table → probe → filesystem, and the last step can only take an answer
+away. Reversing the last two would let a `free` that a real lock attempt had
+already refused be replaced by "unknown" — a true statement that hides a fact
+somebody paid a syscall to learn.
+
+## 10. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.
@@ -595,6 +678,10 @@ on this inode" — overstates the queue three different ways.
   takes a lock, and there is exactly one place that can start a trial.
 - **No `sysctl` advice.** The famous recipes (`tcp_tw_recycle`, mandatory
   locking) are either removed from modern kernels or dangerous.
-- **No claims about NFS.** `flock` on NFS is emulated over POSIX locks by the
-  server, which would merge the two spaces. That has not been measured here, so
-  the report must not assert the local rule for a network filesystem.
+- **No local rules on a filesystem where they were not measured.** NFS and 9p
+  fold the two lock spaces into one, so `free` becomes `unknown` there and the
+  report names the filesystem it read (§9). The merge itself was measured on 9p;
+  for NFS the documentation says which claim is documentation.
+- **No `mount` parsing.** The type comes from one `statfs` on the path the user
+  named. A mount table would add "which mount wins" to the questions this tool
+  can get wrong, and the answer is already available for the file in hand.
