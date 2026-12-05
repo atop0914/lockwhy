@@ -90,9 +90,11 @@ func tableOf(in Input) Table {
 
 func wantOf(w verdict.Want) Want {
 	out := Want{
-		Class:    string(w.Class),
-		Access:   string(w.Access),
-		Span:     w.Span.String(),
+		Class:  string(w.Class),
+		Access: string(w.Access),
+		// Span is embedded in the request, and its String is the half-open
+		// spelling both notations share.
+		Span:     w.String(),
 		Start:    w.Start,
 		EndIsEOF: w.EndIsEOF,
 	}
