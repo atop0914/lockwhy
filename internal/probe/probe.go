@@ -277,6 +277,14 @@ func (e Evidence) sideEffect() string {
 	return ""
 }
 
+// SideEffect is the sentence stating what this process did to the file, and is
+// empty when nothing was asked.
+//
+// It is exported so a machine-readable report can carry this sentence instead of
+// recomposing it from the attempts: a second composition is a second wording,
+// and the two would disagree exactly where the reader needs them not to.
+func (e Evidence) SideEffect() string { return e.sideEffect() }
+
 func (e Evidence) held() string {
 	if e.Intent.Class == locks.ClassFlock {
 		return "the file lock on this file"

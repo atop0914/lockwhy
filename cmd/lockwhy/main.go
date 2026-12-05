@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/atop0914/lockwhy/internal/fsinfo"
+	"github.com/atop0914/lockwhy/internal/jsonreport"
 	"github.com/atop0914/lockwhy/internal/locks"
 	"github.com/atop0914/lockwhy/internal/owner"
 	"github.com/atop0914/lockwhy/internal/verdict"
@@ -41,6 +42,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("lockwhy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	tablePath := fs.String("tables", "", "read this lock table instead of /proc/locks (for tests and captured evidence)")
+	jsonFlag := fs.Bool("json", false,
+		"write one JSON object to stdout instead of the text report; stderr still carries only errors, "+
+			"and a field that was not measured is null rather than zero")
 	wantText := fs.String("want", "",
 		"answer whether a lock would be granted: CLASS[:ACCESS], CLASS is flock, posix, ofd or lease, ACCESS is read or write (default write)")
 	spanText := fs.String("span", "0:EOF", "byte range of the request as START:END, END may be EOF (half-open: 0:10 is ten bytes)")
@@ -98,15 +102,41 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	// Which filesystem the file lives on decides how far the records can be
+	// read. It is measured here, from the path the user named, because that is
+	// where the lock would be taken - not from where a -tables fixture came.
+	// It is read before the table so that even the "no table" answer can say
+	// which filesystem it failed on.
+	where := fsinfo.Lookup(path)
+
 	tbl, err := sys.Table()
 	if err != nil {
+		reason := fmt.Sprintf("cannot read the lock table: %v; this is not the same as \"no locks\"", err)
 		if errors.Is(err, locks.ErrUnsupported) {
 			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 			_, _ = fmt.Fprintln(stderr, "lockwhy: no answer is available on this platform; this is not \"no locks\"")
-			return exitUnknown
+			reason = fmt.Sprintf("%v; this platform has no lock table to read", err)
+		} else {
+			_, _ = fmt.Fprintf(stderr, "lockwhy: cannot read the lock table: %v\n", err)
+			_, _ = fmt.Fprintln(stderr, "lockwhy: this is not the same as \"no locks\"; nothing was concluded")
 		}
-		_, _ = fmt.Fprintf(stderr, "lockwhy: cannot read the lock table: %v\n", err)
-		_, _ = fmt.Fprintln(stderr, "lockwhy: this is not the same as \"no locks\"; nothing was concluded")
+		if *jsonFlag {
+			// The document still has to come out, and it has to say the one
+			// thing that matters: this run has no answer. Emitting nothing
+			// would leave a consumer holding the previous run's data with no
+			// signal that anything went wrong.
+			answer := verdict.Unanswered(want, reason)
+			in := jsonreport.Input{
+				Version:    programVersion(),
+				ExitCode:   exitUnknown,
+				Target:     target,
+				Filesystem: where,
+				Answer:     &answer,
+			}
+			if werr := reportJSON(stdout, in); werr != nil {
+				_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", werr)
+			}
+		}
 		return exitUnknown
 	}
 
@@ -115,14 +145,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// the records were not taken from.
 	graph := waitgraph.Build(tbl)
 
-	// Which filesystem the file lives on decides how far the records can be
-	// read. It is measured here, from the path the user named, because that is
-	// where the lock would be taken - not from where a -tables fixture came.
-	where := fsinfo.Lookup(path)
+	// One annotator serves whichever renderer runs. It is nil unless -owners
+	// was given, and a nil one is asked nothing: the default report must not
+	// read /proc at all, in either notation.
+	an := newAnnotator(*ownersFlag, *tablePath != "")
+
+	in := jsonreport.Input{
+		Version:     programVersion(),
+		Target:      target,
+		Filesystem:  where,
+		Table:       tbl,
+		TableSource: tbl.Source,
+		Warnings:    an.warnings(),
+	}
+	if *ownersFlag {
+		in.Facts = an.facts
+	}
 
 	if *wantText == "" {
+		in.ExitCode = exitOK
+		if *jsonFlag {
+			if err := reportJSON(stdout, in); err != nil {
+				_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
+				return exitUnknown
+			}
+			return exitOK
+		}
 		recs := tbl.OnInode(target.Dev, target.Inode)
-		if err := report(stdout, target, where, tbl.Source, recs, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
+		if err := report(stdout, target, where, tbl.Source, recs, an, graph); err != nil {
 			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 			return exitUnknown
 		}
@@ -131,13 +181,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	answer := verdict.Judge(tbl, target, want)
 	if *probeFlag {
-		answer = verdict.ApplyProbe(answer, trialEvidence(answer, path, want, *tablePath != ""))
+		ev := trialEvidence(answer, path, want, *tablePath != "")
+		// The evidence is kept as well as folded in: a consumer that reads the
+		// document must see the attempt that moved the answer, not only its
+		// result.
+		in.Probe = &ev
+		answer = verdict.ApplyProbe(answer, ev)
 	}
 	// After the probe: a refused trial is a measurement, and it must not be
 	// undone by what the filesystem does to the table's silence. Only a
 	// remaining free can still be lowered here.
 	answer = verdict.ApplyFilesystem(answer, where)
-	if err := reportWant(stdout, target, where, answer, newAnnotator(*ownersFlag, *tablePath != ""), graph); err != nil {
+
+	in.Answer = &answer
+	in.ExitCode = exitFor(answer.Kind)
+	if *jsonFlag {
+		if err := reportJSON(stdout, in); err != nil {
+			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
+			return exitUnknown
+		}
+		return in.ExitCode
+	}
+	if err := reportWant(stdout, target, where, answer, an, graph); err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
 		return exitUnknown
 	}
@@ -220,7 +285,10 @@ type annotator struct {
 	foreign bool
 
 	names map[int]owner.Name
-	scans map[string]owner.Scan
+	// verifies is keyed by pid and inode, scans by inode: the same question is
+	// asked once per run however many records repeat it.
+	verifies map[string]owner.Verification
+	scans    map[string]owner.Scan
 }
 
 func newAnnotator(on, foreign bool) *annotator {
@@ -228,11 +296,12 @@ func newAnnotator(on, foreign bool) *annotator {
 		return nil
 	}
 	return &annotator{
-		fs:      owner.System{},
-		lim:     owner.DefaultLimits(),
-		names:   map[int]owner.Name{},
-		scans:   map[string]owner.Scan{},
-		foreign: foreign,
+		fs:       owner.System{},
+		lim:      owner.DefaultLimits(),
+		names:    map[int]owner.Name{},
+		verifies: map[string]owner.Verification{},
+		scans:    map[string]owner.Scan{},
+		foreign:  foreign,
 	}
 }
 
@@ -242,33 +311,77 @@ type recordNote struct {
 	lines  []string // sentences printed under the record
 }
 
-// note looks up who owns a record.
-func (a *annotator) note(rec locks.Lock) recordNote {
+// ownerDetail is what this run learned about one record's owner, before it is
+// rendered. Both renderers start here, so the text report and the JSON document
+// cannot disagree about who holds what: there is one lookup, and two ways of
+// spelling its result.
+type ownerDetail struct {
+	name     owner.Name
+	verified *owner.Verification
+	scanned  *owner.Scan
+}
+
+// detail does the lookup. It is the only place in the program that reads /proc
+// for ownership, and every part of it is memoised.
+func (a *annotator) detail(rec locks.Lock) ownerDetail {
 	if a == nil {
-		return recordNote{}
+		return ownerDetail{}
 	}
-	var n recordNote
 	if rec.HasOwner() {
-		name := a.name(rec.PID)
-		if s, ok := name.Annotation(); ok {
-			n.suffix = " " + s
-		}
-		n.lines = append(n.lines, name.Lines()...)
+		d := ownerDetail{name: a.name(rec.PID)}
 		// A holder must have the file open, so the two witnesses can be
 		// checked against each other. A waiter holds nothing yet, so there is
 		// nothing to confirm.
 		if !rec.Blocked {
-			v := owner.Verify(a.fs, rec.PID, rec.Dev, rec.Inode, a.lim)
-			n.lines = append(n.lines, v.Lines()...)
+			v := a.verify(rec.PID, rec.Dev, rec.Inode)
+			d.verified = &v
 		}
-		return n
+		return d
 	}
-	// The kernel named no process. The question left is which descriptors on
-	// this inode exist at all, and that is a walk, not a lookup.
+	// The kernel named no process, which is a complete answer rather than a
+	// failed lookup: an OFD lock belongs to an open file description. The
+	// question left is which descriptors on this inode exist at all, and that
+	// is a walk, not a lookup.
+	d := ownerDetail{name: owner.Name{PID: rec.PID, State: owner.NameNoProcess}}
 	if !rec.Blocked {
-		n.lines = append(n.lines, a.scan(rec.Dev, rec.Inode).Lines()...)
+		s := a.scan(rec.Dev, rec.Inode)
+		d.scanned = &s
+	}
+	return d
+}
+
+// note renders a detail as the lines the text report prints. A successful read
+// produces none: the annotation already carries it.
+func (d ownerDetail) note() recordNote {
+	var n recordNote
+	if s, ok := d.name.Annotation(); ok {
+		n.suffix = " " + s
+	}
+	n.lines = append(n.lines, d.name.Lines()...)
+	if d.verified != nil {
+		n.lines = append(n.lines, d.verified.Lines()...)
+	}
+	if d.scanned != nil {
+		n.lines = append(n.lines, d.scanned.Lines()...)
 	}
 	return n
+}
+
+// asFacts is the same detail in the form the JSON document takes.
+func (d ownerDetail) asFacts() jsonreport.OwnerFacts {
+	return jsonreport.OwnerFacts{Name: d.name, Verified: d.verified, Scanned: d.scanned}
+}
+
+// facts answers one record for the machine-readable report.
+func (a *annotator) facts(rec locks.Lock) (jsonreport.OwnerFacts, bool) {
+	if a == nil {
+		return jsonreport.OwnerFacts{}, false
+	}
+	return a.detail(rec).asFacts(), true
+}
+
+func (a *annotator) note(rec locks.Lock) recordNote {
+	return a.detail(rec).note()
 }
 
 func (a *annotator) name(pid int) owner.Name {
@@ -278,6 +391,19 @@ func (a *annotator) name(pid int) owner.Name {
 	n := owner.NameOf(a.fs, pid)
 	a.names[pid] = n
 	return n
+}
+
+// verify is memoised on the (pid, inode) pair: a process holding several ranges
+// of one file produces several records, and each would otherwise walk its whole
+// descriptor table again.
+func (a *annotator) verify(pid int, dev locks.Dev, ino uint64) owner.Verification {
+	key := fmt.Sprintf("%d:%s:%d", pid, dev, ino)
+	if v, ok := a.verifies[key]; ok {
+		return v
+	}
+	v := owner.Verify(a.fs, pid, dev, ino, a.lim)
+	a.verifies[key] = v
+	return v
 }
 
 func (a *annotator) scan(dev locks.Dev, ino uint64) owner.Scan {
@@ -298,6 +424,17 @@ func (a *annotator) trailer() string {
 	}
 	return "note: names and descriptors came from this machine's /proc, not from where the table came from; " +
 		"a pid is only comparable inside one pid namespace, so a captured record may name a different process here"
+}
+
+// warnings are the sentences that qualify the whole run rather than one record.
+// They are the same sentences the text report prints in its trailer, and they
+// are carried into the JSON document because a caveat that only exists in the
+// human output is a caveat a machine cannot act on.
+func (a *annotator) warnings() []string {
+	if t := a.trailer(); t != "" {
+		return []string{t}
+	}
+	return nil
 }
 
 type printer struct {

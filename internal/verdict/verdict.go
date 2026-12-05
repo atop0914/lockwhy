@@ -170,6 +170,19 @@ func (a Answer) giveUp(reason string) Answer {
 	return a
 }
 
+// Unanswered builds the answer for a question this tool could not put. It is
+// the shape every give-up has: no evidence, one sentence carrying the word the
+// exit code stands for.
+//
+// It exists so that a caller whose table could not be read produces the same
+// answer Judge would have produced, instead of assembling an Unknown by hand and
+// getting the shape slightly different - an Unknown carrying records would be
+// read as evidence towards a verdict it never reached.
+func Unanswered(want Want, reason string) Answer {
+	a := Answer{Want: want}
+	return a.giveUp(reason)
+}
+
 // Judge decides whether want would be refused at the instant tbl was read.
 //
 // A nil table means "not read" and yields Unknown. A table that was read and

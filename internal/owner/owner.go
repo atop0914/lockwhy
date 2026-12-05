@@ -548,6 +548,14 @@ func (s Scan) gapLine() string {
 	return "gaps: " + strings.Join(parts, "; ")
 }
 
+// Gap says what this walk could not see, in one sentence, and is empty when it
+// saw everything it was allowed to.
+//
+// It is exported so that a machine-readable report carries this sentence rather
+// than paraphrasing it: two wordings of the same gap drift, and the one a
+// consumer reads would be the wrong one.
+func (s Scan) Gap() string { return strings.TrimPrefix(s.gapLine(), "gaps: ") }
+
 func joinInts(v []int) string {
 	out := make([]string, 0, len(v))
 	for _, n := range v {
