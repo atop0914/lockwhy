@@ -225,7 +225,55 @@ readable), and a walk of `/proc` that found descriptors, found none, or did not
 finish. A pid is only comparable inside one pid namespace, so a table read via
 `-tables` is reported with a note that the names came from this machine.
 
-Not yet: machine-readable output, and a watch mode.
+## Machine-readable output
+
+`-json` writes one object to stdout and nothing else, so it can be piped
+straight into a parser. The exit code is unchanged, and stderr still carries only
+errors.
+
+```
+$ lockwhy -json -want posix:write -span 0:10 db.lock
+{
+  "schema_version": 1,
+  "version": "v1.0.0",
+  "kind": "blocked",
+  "exit_code": 1,
+  "target": { "path": "db.lock", "device": "0:129", "inode": 527982 },
+  "filesystem": { "name": "xfs", "class": "measured", "magic": 1314018114, "known": true, "problem": null },
+  "counts": { "records": 2, "holding": 1, "waiting": 1 },
+  "want": { "class": "POSIX", "access": "WRITE", "span": "[0,10)", "start": 0, "end": 10, "end_is_eof": false },
+  "records": [
+    {
+      "role": "conflict", "class": "POSIX", "access": "WRITE", "pid": 640,
+      "start": 0, "end": 9, "end_is_eof": false, "range": "0..9"
+    }
+  ],
+  "reasons": [ "blocked: 1 POSIX or OFDLCK record(s) in the byte-range lock space conflict with [0,10)" ]
+}
+```
+
+The one rule that matters: a field that was **not measured is `null`**, and `0`
+or `""` always means the run looked and found that value. A table that could not
+be read gives
+
+```json
+"kind": "unknown", "counts": { "records": null, "holding": null, "waiting": null }
+```
+
+and never `"records": 0`, because that is what a parser would read as "unlocked".
+
+Gate a script on the code, not on the prose:
+
+```sh
+lockwhy -json -want posix:write db.lock | jq -r .kind    # free | blocked | unknown
+```
+
+`jq` is not required and not assumed: the document is plain JSON, one object per
+run. `docs/json-schema.md` lists every field and what `null` means for it; a test
+compares that table with the struct tags in both directions, so neither can drift
+alone.
+
+Not yet: a watch mode.
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
@@ -248,3 +296,6 @@ ran out of time.
 
 `-probe` can change a code in one direction only: a table that said `free` and a
 kernel that refuses the trial is a `1`. It can never turn a `1` into a `0`.
+
+`-json` changes no code at all. It is another rendering of the same answer, and
+the document repeats the code in `exit_code` so a captured object carries it.

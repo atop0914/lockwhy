@@ -694,7 +694,64 @@ away. Reversing the last two would let a `free` that a real lock attempt had
 already refused be replaced by "unknown" — a true statement that hides a fact
 somebody paid a syscall to learn.
 
-## 10. What this deliberately does not do
+## 10. One judgement, two renderings
+
+The JSON document is not a second answer path. It is the same answer, laid out for
+a reader that cannot parse prose.
+
+The rule is enforced structurally, not by discipline: `internal/jsonreport` is
+handed an `verdict.Answer` that has already been judged, probed, and lowered for
+its filesystem, and it has no way to produce another one. A test embeds the
+package's own sources and fails if `verdict.Judge`, `ApplyProbe`, `ApplyFilesystem`,
+`locks.Parse` or `probe.Run` appears in them. Two renderings of one answer can
+only disagree about wording; two judgements can disagree about the answer, and the
+disagreement would show up exactly where a reader compares a terminal with a CI
+log.
+
+### 10.1 What the document owes a consumer
+
+A consumer's failure mode is worse than a human's. A person reading "no records"
+asks what was read; a parser reading `"records": 0` concludes the file is unlocked
+and moves on. So the shape has one rule, applied to every field that can be
+unmeasured: **absence is `null`, and only `null`.**
+
+- `counts` is three `null`s when the table was not read, and three numbers when it
+  was. `0` is reserved for "read, and this inode has no record".
+- `records` is `null` when the table was not read and `[]` when it was read and
+  had nothing to show. The two are different sentences and different JSON.
+- `-owners` did not run: `attempted: false` and every counter `null`. It ran and
+  no walk was needed: `attempted: true`, counters still `null`, `scans: []`. A
+  counter of `0` would claim a walk looked at no process, which no walk did.
+- `-probe` on an `unknown` answer has `attempted: false` and a `skipped` sentence.
+  It never carries an attempt, because the code that could take a trial lock is
+  not reached with an answer whose content is "the context is missing" (§7.3).
+
+This is why no field is tagged `omitempty`. `omitempty` maps "unmeasured" and
+"empty" onto the same shape, which is the one distinction the document exists to
+carry.
+
+### 10.2 Schema version and program version are two facts
+
+`version` says which build produced the object; `schema_version` says what the
+object means. A consumer pins the second and reports the first. Folding them
+together would make a patch release look like a breaking one, and a field changing
+meaning look like nothing at all.
+
+### 10.3 The document is checked, not trusted
+
+`docs/json-schema.md` is a table of field paths, and `internal/jsonschema` compares
+it with the paths the struct tags produce — in both directions, because each
+direction fails differently: an undocumented field is invisible to the reader who
+reads only the document, and a documented field that does not exist is a nil in
+their code. The field names come from the tags and nowhere else, so there is no
+second copy of the shape in a test to drift along with it.
+
+The document is embedded rather than read from disk: `go test -c` followed by a
+run from `/tmp` reads nothing, and a gate that finds nothing to check reports
+agreement. A missing file, a document with no table, a row that is not a path, and
+the same row twice are all errors, for the same reason.
+
+## 11. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.
@@ -711,3 +768,7 @@ somebody paid a syscall to learn.
 - **No `mount` parsing.** The type comes from one `statfs` on the path the user
   named. A mount table would add "which mount wins" to the questions this tool
   can get wrong, and the answer is already available for the file in hand.
+- **No field invented to fill the shape.** The JSON document has no `default`,
+  no `-1 means unknown`, and no empty string standing in for a value that was
+  never read. A shape that is always full is a shape whose holes nobody notices
+  (§10.1).
