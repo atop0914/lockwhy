@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
@@ -247,5 +248,29 @@ func TestABatchProbesOnlyTheTargetsItCouldResolve(t *testing.T) {
 	}
 	if unresolved.Probe.Attempted {
 		t.Fatalf("an unresolved target was probed: %+v", unresolved.Probe)
+	}
+}
+
+// The promise of the mode, counted: N targets, one reading of the table. Two
+// readings would put two instants into one report, and a file that was locked
+// in the first would be described as free in the second - which is exactly the
+// conclusion a batch exists to make impossible.
+func TestABatchReadsTheTableOnce(t *testing.T) {
+	sys := locks.System{}
+	reads := 0
+	run := batchRun{
+		sys:   sys,
+		paths: []string{tempFile(t), tempFile(t), tempFile(t)},
+		want:  flockWrite(t),
+		asked: true,
+		readTable: func() (*locks.Table, error) {
+			reads++
+			return sys.Table()
+		},
+	}
+	var out, errb bytes.Buffer
+	runBatch(run, &out, &errb)
+	if reads != 1 {
+		t.Fatalf("the table was read %d time(s) for %d target(s), want 1", reads, len(run.paths))
 	}
 }

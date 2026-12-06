@@ -22,6 +22,18 @@ reading `null` here, and `null` is never fine.
 for different reasons: a release changes one, a field changing meaning changes the
 other, and a consumer pins the first.
 
+`-batch` writes the same object, once per target, one object per line (NDJSON):
+the indentation is dropped and nothing else changes, which a test asserts by
+decoding a batch line and a single run of the same file and requiring them to be
+equal. Each line carries its own `target`, `exit_code` and `reasons`, so a
+consumer can handle a line without the ones around it. There is no batch-level
+object — the batch's exit code is the worst line's `exit_code`, and a summary
+object would be a second place for the same fact.
+
+`-watch` does not write documents at all: a change stream would need a schema of
+its own, and refusing `-json` is more honest than inventing one. Loop `-batch
+-json` and compare the objects if that is what you need.
+
 ## The table
 
 The table below is the whole contract, and it is the only table in this document:

@@ -751,7 +751,75 @@ run from `/tmp` reads nothing, and a gate that finds nothing to check reports
 agreement. A missing file, a document with no table, a row that is not a path, and
 the same row twice are all errors, for the same reason.
 
-## 11. What this deliberately does not do
+## 11. Several targets, one instant; and a watch that stays quiet
+
+### 11.1 Why a batch is not a loop
+
+The incident that makes `-batch` necessary is never "check one file". It is a
+directory of pid files, a cache directory, a lock beside the data file — and the
+person checking them wants to know which one is the problem. Run three single
+checks and you get three answers from three different readings of the table. The
+conclusion "the second one was blocked while the first was free" may describe no
+moment that ever existed, and acting on it sends someone to the wrong process.
+
+So the guarantee is structural: `batch.Run` takes exactly one `*locks.Table`, and
+a source-level assertion keeps the package from having any way to obtain another
+(no `locks.System`, no `locks.Parse`, no `os.Open`, no `.Table()`). The CLI counts
+its own readings in a test: three targets, one read.
+
+Two more decisions follow from the same reasoning:
+
+- **A failed target is an answer, not an abort.** `Locate` failing for one path
+  leaves a zero device, which the table would match against `0:0` — the anonymous
+  device — and attribute another file's locks to this one. So the item carries a
+  `Problem` sentence, its answer is `Unanswered`, and the rest of the batch is
+  answered as if it did not exist.
+- **The same failure is a different code in the two modes.** Alone, an
+  unresolvable path is a usage error: there is one argument and it is wrong. In a
+  batch it is `unknown` per target, because the alternative is discarding the
+  answers for every file that did resolve — exactly when a list of paths is most
+  likely to hold a stale one. Both directions are asserted, so neither can drift.
+
+The exit code is the worst answer, not the last one: `unknown` > `blocked` >
+`free`. A caller that reads only the code should stop for the strongest reason to
+stop. Usage errors never reach that ranking, because a malformed `-want` is
+decided before any target is looked at.
+
+NDJSON exists because a batch of documents has to be a stream: one object per
+line, each produced by the same `jsonreport.Build` as a single-target run, with
+only the indentation dropped. A test decodes both and requires the objects to be
+deep-equal, so a batch cannot grow a field of its own.
+
+### 11.2 A watch is a poll, and says so
+
+`-watch` cannot see events, only the states it happened to look at. Three
+sentences on stderr say exactly that before the first poll: it polls, it re-reads
+the table every round, and a change between two rounds is invisible. The table is
+read inside the poll for the same reason it is read once in a batch: a table
+hoisted out of the loop would republish the first instant with a fresh timestamp.
+
+Two rules make the output usable:
+
+- **The first line is the answer as found.** A watch started on an already-blocked
+  file that prints nothing looks exactly like a watch on a file that is fine —
+  the failure mode this project exists to prevent, moved into a loop.
+- **An unchanged round prints nothing.** Only `Kind` is compared: a different
+  sentence about the same non-answer is not news, and a line every interval trains
+  the reader to stop reading. Silence is therefore defined as "no change" and
+  nothing else; the caveat that it is not "not measured" is in the first line,
+  which is always printed.
+
+Every line carries the moment it was observed. A line without one is read as
+"now", and a ten-minute-old `blocked` acted on as current is the same class of
+mistake as reporting `free`.
+
+What `-watch` refuses is refused before the first poll, not accepted and ignored:
+`-json` (a change stream has no schema; loop `-batch -json` instead), `-probe` (a
+trial lock every interval would lock the file being watched — the tool would
+become the thing it is measuring), `-owners` (a change line names an answer, not
+its holders), and `-interval` without `-watch`.
+
+## 12. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.

@@ -28,13 +28,21 @@ type batchRun struct {
 	// the real path, so the report has to disclose that the two measurements
 	// come from different places.
 	foreign bool
+	// readTable is how the table is obtained, and it is only ever replaced by a
+	// test that counts the readings. "One table, N answers" is this mode's
+	// whole promise, and a count is the only way to see it from outside.
+	readTable func() (*locks.Table, error)
 }
 
 func runBatch(b batchRun, stdout, stderr io.Writer) int {
 	// The one read. Every answer in this batch describes the machine as it was
 	// at this instant; reading again per target is how a batch starts
 	// reporting a state that never existed.
-	tbl, tblErr := b.sys.Table()
+	read := b.readTable
+	if read == nil {
+		read = b.sys.Table
+	}
+	tbl, tblErr := read()
 	if tblErr != nil {
 		// The per-target answers already say "unknown". stderr says why once,
 		// rather than once per target, and keeps the distinction the whole

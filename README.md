@@ -186,7 +186,7 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 7 of 12. It reads the table, answers whether a lock you are about to take
+Day 9 of 12. It reads the table, answers whether a lock you are about to take
 would be refused (in which lock space, by which records, on which bytes), names
 the processes involved or says which of the three reasons stopped it, and
 follows the queue behind a lock to say who is ahead and what they are waiting
@@ -194,6 +194,10 @@ for. Ranges are compared as half-open intervals (`-span 0:10` is ten bytes)
 against records printed the way the kernel prints them, where the second number
 is the last locked byte. A refused request is split into the runs that are
 blocked, attributed to a process, and the runs that are still free.
+
+The same question can be asked about a list of files from one reading of the
+table (`-batch`), or polled until the answer changes (`-watch`), and both have
+JSON where a document makes sense.
 
 The report also names the filesystem it read, because the rules above were
 measured on local Linux filesystems and do not hold everywhere:
@@ -273,7 +277,91 @@ run. `docs/json-schema.md` lists every field and what `null` means for it; a tes
 compares that table with the struct tags in both directions, so neither can drift
 alone.
 
-Not yet: a watch mode.
+Not yet: a change stream in JSON. `-watch` is refused with `-json` on purpose
+(see below); a consumer that needs documents in a loop can run `-batch -json`
+and compare the objects itself, which is a shape that already exists and is
+versioned.
+
+### A batch is one instant
+
+`-batch` answers several paths from **one** reading of the table:
+
+```
+$ lockwhy -batch -want posix:write app.lock cache.lock missing.lock
+app.lock  (device 0:129, inode 527982, overlayfs)
+  want POSIX WRITE [0,EOF)
+  blocked: 1 POSIX or OFDLCK record(s) in the byte-range lock space conflict with [0,EOF)
+    POSIX   WRITE pid 640            0..EOF
+
+cache.lock  (device 0:129, inode 527984, overlayfs)
+  want POSIX WRITE [0,EOF)
+  free: no record in the byte-range lock space conflicts with [0,EOF)
+
+missing.lock
+  unknown: this target was not looked up: stat missing.lock: no such file or directory
+
+3 target(s): 1 blocked, 1 free, 1 unknown
+```
+
+That is not a loop over single runs. Asking one file at a time means every answer
+comes from a different reading of the table, and answers taken at different
+instants can be assembled into a state the machine was never in — "this one was
+locked while that one was free" may never have been true. A batch reads once and
+answers N times, and `internal/batch` has no way to read a table at all: the
+guarantee is in its signature, and a test keeps it there.
+
+Each segment stands alone, so `grep app.lock` gives a complete answer. A path
+that cannot be resolved spoils only its own answer:
+
+- alone, a path that cannot be resolved is a **usage error** (exit 2), because
+  the only argument is a typo;
+- in a batch it is an **unknown answer** (exit 3), because failing the whole
+  invocation would throw away the answers for the files that did resolve.
+
+The exit code is the worst answer in the batch: `unknown` outranks `blocked`,
+which outranks `free`. One file the tool cannot speak about is a better reason to
+stop than one file that is blocked.
+
+With `-json`, a batch writes one object per line (NDJSON), each of them the same
+document a single-target run writes, from the same builder — only the indentation
+is dropped so that a line is a line:
+
+```
+$ lockwhy -batch -json -want posix:write app.lock cache.lock | jq -r .kind
+blocked
+free
+```
+
+## Watching
+
+`-watch` polls and prints one line when an answer changes:
+
+```
+$ lockwhy -watch -want flock -interval 2s app.lock
+2026-12-06T20:41:02+08:00  free     app.lock  (first observation)
+2026-12-06T20:41:09+08:00  blocked  app.lock  (was free)
+2026-12-06T20:41:31+08:00  free     app.lock  (was blocked)
+```
+
+Three things it says about itself, on stderr, before the first poll: it polls,
+it re-reads the table every round, and a lock taken and released between two
+rounds is never seen. The first line is the answer **as found** — a watch started
+on a file that is already blocked would otherwise print nothing and look like a
+watch on a file that is fine. After that, silence means the answer is unchanged;
+an unchanged round prints nothing, which is the only reading silence can honestly
+carry.
+
+Every line carries the moment it was observed, because a line without one is read
+as "now", and acting on a ten-minute-old change is the same mistake as acting on
+no change at all.
+
+What it refuses, rather than accepting and ignoring:
+
+| flag | why |
+|---|---|
+| `-json` | a stream of changes has no document schema yet; loop `-batch -json` instead |
+| `-probe` | a trial lock every interval would lock the file being watched |
+| `-owners` | a change line names an answer, not its holders |
 
 See `docs/design.md` for the measurements this is built on, and for what the
 tool deliberately refuses to do.
@@ -284,7 +372,7 @@ tool deliberately refuses to do.
 |---|---|
 | 0 | with `-want`: the lock would be granted. Without it: the table was read and reported |
 | 1 | with `-want`: the lock would be refused |
-| 2 | usage: wrong arguments, or the path cannot be resolved |
+| 2 | usage: wrong arguments, or (with a single target) the path cannot be resolved |
 | 3 | no answer: the table could not be read, this platform has none, or the question cannot be judged |
 
 Code 3 is the important one. A tool that exits 0 after failing to read the table
