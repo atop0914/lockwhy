@@ -21,6 +21,17 @@ func writeJSON(w io.Writer, rep jsonreport.Report) error {
 	return enc.Encode(rep)
 }
 
+// writeJSONLine writes one object on one line, which is the form a batch takes.
+//
+// The objects are the same document a single-target run writes - built by the
+// same builder - and only the indentation is dropped, because a document that
+// spans five lines cannot be read as a stream of one line per target.
+func writeJSONLine(w io.Writer, rep jsonreport.Report) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(rep)
+}
+
 // reportJSON builds and writes the machine-readable form of one run.
 //
 // It takes the answer that was already judged, probed and lowered for its

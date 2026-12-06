@@ -33,6 +33,13 @@ func TestMain(m *testing.M) {
 		waitAndBlock()
 		return
 	}
+	// The watch tests need a process that takes and releases a lock on
+	// command, so the test decides the instant the kernel state changes
+	// instead of racing a sleep.
+	if path := os.Getenv("LOCKWHY_GATE"); path != "" {
+		gatedHold(path)
+		return
+	}
 	os.Exit(m.Run())
 }
 

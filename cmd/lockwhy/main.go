@@ -14,6 +14,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/atop0914/lockwhy/internal/fsinfo"
 	"github.com/atop0914/lockwhy/internal/jsonreport"
@@ -54,18 +55,76 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"also put the same question to the kernel: open the file, take the requested lock and release it straight "+
 			"away. This is the only mode with a side effect, and it can only make the answer more careful: a refusal "+
 			"turns free into blocked, a success never turns blocked into free")
+	batchFlag := fs.Bool("batch", false,
+		"answer several paths from one reading of the lock table: one table, N answers about the same instant, "+
+			"and one path that cannot be resolved spoils only its own answer")
+	watchFlag := fs.Bool("watch", false,
+		"poll the target(s) and print one line when the answer changes; an unchanged round prints nothing")
+	interval := fs.Duration("interval", time.Second, "how long -watch waits between polls")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-owners] [-probe] [-want CLASS[:ACCESS] [-span START:END]] <path>")
+		_, _ = fmt.Fprintln(stderr, "       lockwhy -batch [same flags] <path>...")
+		_, _ = fmt.Fprintln(stderr, "       lockwhy -watch [-interval D] -want CLASS[:ACCESS] <path>...")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if fs.NArg() != 1 {
+	paths := fs.Args()
+	// A batch or a watch takes a list; a single report takes exactly one path,
+	// because a report that silently answered only the first of several would
+	// look like a complete answer.
+	if *batchFlag || *watchFlag {
+		if len(paths) == 0 {
+			fs.Usage()
+			return exitUsage
+		}
+	} else if len(paths) != 1 {
 		fs.Usage()
 		return exitUsage
 	}
-	path := fs.Arg(0)
+	path := paths[0]
+
+	if *batchFlag && *watchFlag {
+		_, _ = fmt.Fprintln(stderr,
+			"lockwhy: -batch and -watch ask different questions: a batch is one instant, a watch is many")
+		return exitUsage
+	}
+	if *watchFlag && *wantText == "" {
+		_, _ = fmt.Fprintln(stderr,
+			"lockwhy: -watch needs -want: without a question there is no answer whose change could be reported")
+		return exitUsage
+	}
+	if *watchFlag && *probeFlag {
+		_, _ = fmt.Fprintln(stderr,
+			"lockwhy: -probe cannot be used with -watch: a trial lock every interval would lock the file it is watching")
+		return exitUsage
+	}
+	if *watchFlag && *jsonFlag {
+		// Refused rather than half-implemented. A stream of changes needs a
+		// schema of its own, and the honest alternative already exists: loop
+		// -batch -json, whose document shape is settled and versioned.
+		_, _ = fmt.Fprintln(stderr,
+			"lockwhy: -json cannot be used with -watch; a change stream has no document schema yet. "+
+				"Loop -batch -json and diff the objects instead")
+		return exitUsage
+	}
+	// A polling interval that no poll will ever use is a flag the user thinks
+	// is doing something. Say so instead of ignoring it.
+	intervalGiven := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "interval" {
+			intervalGiven = true
+		}
+	})
+	if intervalGiven && !*watchFlag {
+		_, _ = fmt.Fprintln(stderr, "lockwhy: -interval only applies to -watch")
+		return exitUsage
+	}
+	if *interval <= 0 {
+		_, _ = fmt.Fprintln(stderr, "lockwhy: -interval must be positive")
+		return exitUsage
+	}
 
 	// A range with nothing to apply it to is a mistake worth naming; silently
 	// ignoring a flag the user typed is how tools teach wrong habits.
@@ -96,6 +155,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	sys := locks.System{TablePath: *tablePath}
+	if *watchFlag {
+		if *ownersFlag {
+			// A change line names the answer, not who holds it; accepting
+			// -owners here would walk /proc on every round and print none of
+			// it.
+			_, _ = fmt.Fprintln(stderr,
+				"lockwhy: -owners cannot be used with -watch: a change line names the answer, not its holders")
+			return exitUsage
+		}
+		stop, release := stopOnSignal()
+		defer release()
+		return runWatch(watchRun{
+			sys:      sys,
+			paths:    paths,
+			want:     want,
+			interval: *interval,
+			stop:     stop,
+		}, stdout, stderr)
+	}
+	if *batchFlag {
+		return runBatch(batchRun{
+			sys:     sys,
+			paths:   paths,
+			want:    want,
+			asked:   *wantText != "",
+			probe:   *probeFlag,
+			owners:  *ownersFlag,
+			json:    *jsonFlag,
+			foreign: *tablePath != "",
+		}, stdout, stderr)
+	}
 	target, err := sys.Locate(path)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
