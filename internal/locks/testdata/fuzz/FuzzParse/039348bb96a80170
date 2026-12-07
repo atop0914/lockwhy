@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("0: OFDLCK ADVISORY  READ -0 0:0:00 0000000000 0000000000\n0: POSIX  000000  WRITE 000 00:00:00000\x8e0000\x17\x90\xdc\xec0\xd3\x02\xdf\xf2\xfd\x90000 0 000\n\n\n")
