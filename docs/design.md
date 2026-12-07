@@ -819,7 +819,75 @@ trial lock every interval would lock the file being watched — the tool would
 become the thing it is measuring), `-owners` (a change line names an answer, not
 its holders), and `-interval` without `-watch`.
 
-## 12. What this deliberately does not do
+## 12. What fuzzing can and cannot establish
+
+### 12.1 The properties, and why these ones
+
+Ten days of tests were shapes somebody thought of. A parser meets shapes nobody
+thought of: other kernels, truncated reads, two records glued into one line. So
+the table parser and the range arithmetic each grew a target that asks a property
+for every input rather than an expected value for a chosen input.
+
+What is asserted is deliberately the same three things the rest of the tool
+already relies on, not a general "does not crash":
+
+- **A failure leaves no table.** Half a table is worse than none: the record that
+  was dropped is the one whose inode then reads as unlocked.
+- **A success accounts for every non-empty line**, and every record re-parses
+  from its own `Raw` text into the same record. A field assembled from anything
+  other than the printed line fails the second half of that.
+- **The arithmetic's expectations come from a byte model**, not from the code
+  under test: `spanModel` is a 40-offset bitmap written from the definitions in
+  `span.go`. An expectation computed by calling `Subtract` would agree with
+  `Subtract` by construction and prove nothing — the same trap that let a `<`
+  become `<=` without a test noticing.
+
+Because the model's universe is small, the deterministic half runs *every* pair
+of 20 ranges rather than a sample: 400 pairs, with `Subtract`, `Intersect` and
+`Merge` each checked against the bitmap. Where exhaustive is affordable, "the
+sample missed it" stops being a possible explanation.
+
+### 12.2 What a first fuzz run already changed
+
+The range target's first run failed on its own seed corpus, and it was right to.
+`Span.String()` prints `[0,10)` — a reader's form — while `ParseSpan` reads
+`0:10` — an argument's form. The plan for this day said "the printed form
+round-trips through the parser", which is true of a value and a printer that were
+designed as a pair, and false here. Two ways out: teach `ParseSpan` the bracketed
+form, or state the distinction and assert it.
+
+The second was chosen for this day: changing an input syntax to make a property
+test pass is the property test deciding the interface. `TestPrintedSpanIsNotARequest`
+now says out loud that `-span` does not accept what the report prints, so the
+change cannot happen by side effect later — whoever wants it has to update the
+usage line, the README and that assertion together.
+
+The round-trip property still exists, with the second leg built by the test from
+the parsed values. That is a stronger assertion than re-reading the printer's own
+output, because it compares against an independent constructor: the numbers, the
+`EOF` word, and their printed forms all have to survive separately.
+
+### 12.3 Fuzzing is not a gate
+
+`make fuzz` runs four targets for `FUZZTIME` (default 10s) and is **not** in CI.
+A search that finds nothing new is not a failure, and a ten-second search in CI
+would train people to treat it as one. What the make target *does* check is that
+the search started at all: `go test -fuzz` prints an `execs:` line only after it
+ran, so a target that was silently skipped fails the target instead of passing
+quietly.
+
+The same worry is why the fuzz bodies count their own executions and fail when
+the count is zero under plain `go test`. An empty body passes every property it
+was never asked. Under `-fuzz` the body runs in worker processes, so the counter
+in the coordinator says nothing and that check stands down — `make fuzz` covers
+that case.
+
+The corpus under `testdata/fuzz/<Target>` holds inputs the ten-second searches
+reached. They are coverage shapes, not crashes: this round found none. They run
+as seeds in CI's ordinary `go test`, which is the reason to keep them; a crash
+input would land here too, in the same commit as the code that fixes it.
+
+## 13. What this deliberately does not do
 
 - **No `--kill`.** Naming a holder is the job; removing it is not. A tool that
   can kill the wrong pid during an incident is a liability.

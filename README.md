@@ -186,7 +186,7 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 9 of 12. It reads the table, answers whether a lock you are about to take
+Day 10 of 12. It reads the table, answers whether a lock you are about to take
 would be refused (in which lock space, by which records, on which bytes), names
 the processes involved or says which of the three reasons stopped it, and
 follows the queue behind a lock to say who is ahead and what they are waiting
@@ -228,6 +228,28 @@ read, a name that was not (the process is gone, or its `/proc` entry is not
 readable), and a walk of `/proc` that found descriptors, found none, or did not
 finish. A pid is only comparable inside one pid namespace, so a table read via
 `-tables` is reported with a note that the names came from this machine.
+
+## Testing and fuzzing
+
+```
+make              # gofmt, vet, go test
+make race         # the same under -race
+make build-check  # the five release targets
+make fuzz         # four fuzz targets, FUZZTIME=10s each (not in CI)
+```
+
+`go test` runs everything a review can read: hand-written tables for the range
+arithmetic, every pair of twenty ranges checked against a byte model, and the
+seeds under `testdata/fuzz/`. `make fuzz` is a search, not a gate — a ten-second
+search that finds nothing new is not a failure, and putting one in CI would teach
+everyone to read it as one. It does check that the search started: `go test
+-fuzz` prints an `execs:` line only after it ran.
+
+The fuzz targets assert properties rather than examples: a failed parse leaves no
+table, a successful one accounts for every line it consumed, and each record
+re-parses from its own printed text. The arithmetic is checked against a bitmap
+built from the documented rules, so the expected value is never computed by the
+function under test.
 
 ## Machine-readable output
 

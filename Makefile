@@ -7,7 +7,15 @@ PKG := ./cmd/$(BIN)
 # that reads the table is linux-only, so a build tag mistake shows up here.
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: all fmt fmt-check vet test race lint build build-check deps-check clean
+# Fuzz targets, package:name. They are not in CI: a fuzz run is a search, and a
+# search that finds nothing new is not a failure — but a search that never
+# starts must not be mistaken for one that came back empty. Hence the execs
+# check below.
+FUZZTIME ?= 10s
+FUZZ_TARGETS := ./internal/locks:FuzzParse ./internal/verdict:FuzzParseSpan \
+	./internal/verdict:FuzzSubtract ./internal/verdict:FuzzMerge
+
+.PHONY: all fmt fmt-check vet test race lint build build-check deps-check fuzz clean
 
 all: fmt-check vet test
 
@@ -50,3 +58,18 @@ build-check:
 
 clean:
 	rm -rf bin
+
+# Each target gets its own process: -fuzz runs one target at a time, and a
+# crash in the first must not hide the fact that the next three never ran.
+# The execs line is the gate: go prints it only after the search actually ran,
+# and an empty or crashed run does not produce it.
+fuzz:
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		pkg=$${t%%:*}; name=$${t##*:}; \
+		echo "--- fuzz $$name in $$pkg ($(FUZZTIME)) ---"; \
+		out=$$($(GO) test -run '^$$' -fuzz "^$$name$$" -fuzztime $(FUZZTIME) $$pkg 2>&1) || { \
+			echo "$$out"; echo "$$name: FAILED"; exit 1; }; \
+		echo "$$out" | tail -n 3; \
+		echo "$$out" | grep -q "execs:" || { echo "$$name: no execs reported, the search never ran"; exit 1; }; \
+	done
+	@echo "fuzz: all targets survived"
