@@ -184,8 +184,13 @@ func parseLine(line string, lineNo int) (Lock, error) {
 		return lk, fmt.Errorf("unknown lock class %q", f[i])
 	}
 	i++
-	if i+5 > len(f) {
-		return lk, fmt.Errorf("truncated after class")
+	// Six fields follow the class: mode, access, pid, device, start, end. The
+	// count matters more than it looks: a line that stops after the start
+	// offset still has eight fields, so the "at least 8" check above lets it
+	// through with nothing left in the end position. Guarding five here instead
+	// of six is what a fuzz run turned into an index-out-of-range panic.
+	if i+6 > len(f) {
+		return lk, fmt.Errorf("want 6 fields after the class (mode, access, pid, device, start, end), got %d", len(f)-i)
 	}
 	lk.Mode = f[i]
 	i++

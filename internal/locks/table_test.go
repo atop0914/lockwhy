@@ -161,6 +161,23 @@ func TestParseRejectsWhatItCannotAccountFor(t *testing.T) {
 			want: "want at least 8 fields",
 		},
 		{
+			// Eight fields, so the "at least 8" check above passes, and every
+			// field up to the start offset is present — only the end is gone.
+			// A holder line cannot reach this shape: without the "->" marker
+			// it has seven fields and stops at the count check. The marker
+			// shifts every field one position right, which is why the guard
+			// after the class has to be part of the parser rather than a
+			// consequence of the minimum count.
+			//
+			// This is the exact shape a fuzz run found, and it did not produce
+			// an error: the parser indexed past the end of the line and
+			// panicked. A panic in a tool whose job is to explain an incident
+			// is worse than a wrong answer — there is no report at all.
+			name: "waiter stops after the start offset",
+			in:   "1: -> FLOCK ADVISORY WRITE 1 00:81:5 0\n",
+			want: "want 6 fields after the class",
+		},
+		{
 			// A truncated read can glue two records together. Whether the seam
 			// falls inside the last field or after it, the line must be
 			// refused: absorbing the second record into Extra would leave the

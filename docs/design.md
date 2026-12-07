@@ -883,9 +883,33 @@ in the coordinator says nothing and that check stands down — `make fuzz` cover
 that case.
 
 The corpus under `testdata/fuzz/<Target>` holds inputs the ten-second searches
-reached. They are coverage shapes, not crashes: this round found none. They run
-as seeds in CI's ordinary `go test`, which is the reason to keep them; a crash
-input would land here too, in the same commit as the code that fixes it.
+reached. Most are coverage shapes, and they run as seeds in CI's ordinary
+`go test` — that is the reason to keep them. One of them is a crash
+(`internal/locks/testdata/fuzz/FuzzParse/7d1f735f19ab09c5`): a waiter line that
+stops after its start offset made the parser index one past the last field and
+panic. It landed together with the guard that fixes it (§12.4).
+
+### 12.4 A panic is the one failure this tool cannot have
+
+The crash was an off-by-one in a guard, and it is worth writing down what made
+it invisible for eleven days. `parseLine` rejects lines shorter than eight
+fields, and a *holder* line that loses its end offset has seven — so the count
+check always caught it first. A *waiter* line carries one extra field (`->`)
+and reaches eight with the end still missing: long enough for the count check,
+one field short for everything after it. The guard that exists to catch exactly
+that was written as "five fields follow the class" when six do.
+
+Every hand-written test had used holder lines for the truncation cases, because
+that is the shape a real truncated read produces. The fuzzer does not know
+which shape is realistic, so it wrote the one nobody had: a truncated *waiter*.
+
+Why it matters more than a wrong answer: this program is run during an incident,
+on a machine where something is holding a lock. A wrong `free` sends the reader
+to the wrong place; a panic leaves them with no report and a stack trace that
+says nothing about their file. That asymmetry is why the fuzz bodies assert "no
+half table, no panic" before they assert any field value — and why the guard is
+now stated in terms of the six fields it needs, with the field names in the
+error, instead of a computed count nobody can check by reading.
 
 ## 13. What this deliberately does not do
 
