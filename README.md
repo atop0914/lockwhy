@@ -186,7 +186,7 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 10 of 12. It reads the table, answers whether a lock you are about to take
+Day 11 of 12. It reads the table, answers whether a lock you are about to take
 would be refused (in which lock space, by which records, on which bytes), names
 the processes involved or says which of the three reasons stopped it, and
 follows the queue behind a lock to say who is ahead and what they are waiting
@@ -236,6 +236,8 @@ make              # gofmt, vet, go test
 make race         # the same under -race
 make build-check  # the five release targets
 make fuzz         # four fuzz targets, FUZZTIME=10s each (not in CI)
+make readme       # run the commands in this file against real locks
+make bench        # the numbers in docs/design.md section 14
 ```
 
 `go test` runs everything a review can read: hand-written tables for the range
@@ -251,6 +253,14 @@ table, a successful one accounts for every line it consumed, and each record
 re-parses from its own printed text. The arithmetic is checked against a bitmap
 built from the documented rules, so the expected value is never computed by the
 function under test.
+
+Two gates keep this file honest. A test compares it with the repository in both
+directions — every path it names must exist, every section number must keep its
+number, and every flag must be both real and documented — and it fails closed:
+an unreadable README or an empty `docs/` is an error, never "nothing to check".
+`make readme` then runs the commands this file shows against real files and real
+locks, and gates on their exit codes, because the codes are the contract and the
+prose is not.
 
 ## Machine-readable output
 

@@ -933,3 +933,55 @@ error, instead of a computed count nobody can check by reading.
   no `-1 means unknown`, and no empty string standing in for a value that was
   never read. A shape that is always full is a shape whose holes nobody notices
   (§10.1).
+
+## 14. What the fast paths cost
+
+`make bench` prints these. They are recorded here and asserted nowhere: the
+machine decides the answer, so an assertion on nanoseconds would fail on the next
+laptop and teach everyone to skip the target.
+
+Method: `golang:1.25` in Docker on an i7-11700, one core pair per benchmark as
+the harness chooses, `-benchmem`. The table is **ten thousand records** on
+distinct inodes, one in a hundred of them on the file being asked about — the
+shape a busy machine produces, and the shape used by every number below. A
+hundred-record table would have measured the allocator warming up.
+
+| Benchmark | Time | Bytes/op | allocs/op | What it is |
+|---|---|---|---|---|
+| `ReadTable` | 6.79 ms | 13.6 MB | 20 050 | open, read and parse a 509 KB table |
+| `Parse` | 6.57 ms | 13.6 MB | 20 048 | the parse half of the above |
+| `OnInode` | 54.8 µs | 48.7 KB | 8 | find the records that name one device:inode |
+| `Judge` | 81.7 µs | 147 KB | 34 | the whole verdict for one request |
+| `JudgeFlock` | 73.5 µs | 117 KB | 29 | the same walk, answered `free` |
+| `Partition` | 51.8 µs | 115 KB | 1 052 | 200 refusing records to blocked/free runs |
+| `RecordSpan` | 2.81 ns | 0 | 0 | one record's inclusive end to a half-open span |
+| `RecordRange` | 63.7 ns | 4 B | 1 | one record's `0..9` text |
+| `Run` (100 targets) | 8.07 ms | 14.8 MB | 3 843 | one table, a hundred answers |
+| `RunUnasked` (100) | 5.07 µs | 14.3 KB | 1 | the listing path: no judgement |
+
+### 14.1 Three things the numbers say
+
+**Reading the table is the cost, not parsing it.** 6.79 ms to read and parse,
+6.57 ms to parse alone: the kernel's text and the 20 000 allocations dominate,
+and a faster parser would buy about three percent. That is why §8 puts the read
+inside `Poll` and nowhere else — the thing worth economising is how many times
+the table is read, not how fast it is turned into records.
+
+**A lookup is a walk.** `OnInode` takes 54.8 µs because `/proc/locks` has no
+index: every record is compared. `Judge` is that walk plus building the answer,
+which is why the two files' verdicts differ by ten microseconds and not by a
+factor.
+
+**A batch buys reads, not judgements.** `Run` for a hundred targets is 8.07 ms —
+about one `Judge` each — while a hundred single runs would pay 6.79 ms of reading
+a hundred times (0.68 s). The guarantee in §11 was never "faster"; it is "one
+instant". It happens to be a hundred times faster as well, and the listing path
+is 5 µs for the same hundred files because nothing is judged.
+
+### 14.2 What a user actually waits for
+
+One run on that table is about 7 ms, almost all of it the kernel generating
+text. `-probe` adds two syscalls and a close, which is below the resolution of
+anything a person notices. `-owners` is the only mode whose cost is not in the
+table: it walks `/proc`, and §6's budgets (processes, descriptors, time) exist
+because that walk is bounded by the machine, not by this code.

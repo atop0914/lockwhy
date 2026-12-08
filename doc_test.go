@@ -20,8 +20,9 @@ var repository = docs.Repo{
 		"ext2/ext3": "a pair of filesystem names in prose, not a path in this repository",
 	},
 	NotFlags: map[string]string{
-		"-fuzz":  "go test's own flag, quoted while explaining why the search is not a gate",
-		"--kill": "a flag this tool deliberately does not have; naming it is how the refusal is written down",
+		"-fuzz":     "go test's own flag, quoted while explaining why the search is not a gate",
+		"-benchmem": "go test's own flag, quoted while saying how the benchmark numbers were taken",
+		"--kill":    "a flag this tool deliberately does not have; naming it is how the refusal is written down",
 	},
 }
 
