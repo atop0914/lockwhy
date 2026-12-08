@@ -882,7 +882,8 @@ was never asked. Under `-fuzz` the body runs in worker processes, so the counter
 in the coordinator says nothing and that check stands down — `make fuzz` covers
 that case.
 
-The corpus under `testdata/fuzz/<Target>` holds inputs the ten-second searches
+The corpus under `internal/locks/testdata/fuzz/<Target>` and
+`internal/verdict/testdata/fuzz/<Target>` holds inputs the ten-second searches
 reached. Most are coverage shapes, and they run as seeds in CI's ordinary
 `go test` — that is the reason to keep them. One of them is a crash
 (`internal/locks/testdata/fuzz/FuzzParse/7d1f735f19ab09c5`): a waiter line that

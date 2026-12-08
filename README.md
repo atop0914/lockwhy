@@ -240,7 +240,8 @@ make fuzz         # four fuzz targets, FUZZTIME=10s each (not in CI)
 
 `go test` runs everything a review can read: hand-written tables for the range
 arithmetic, every pair of twenty ranges checked against a byte model, and the
-seeds under `testdata/fuzz/`. `make fuzz` is a search, not a gate — a ten-second
+seeds under `internal/locks/testdata/fuzz/` and `internal/verdict/testdata/fuzz/`.
+`make fuzz` is a search, not a gate — a ten-second
 search that finds nothing new is not a failure, and putting one in CI would teach
 everyone to read it as one. It does check that the search started: `go test
 -fuzz` prints an `execs:` line only after it ran.
@@ -376,6 +377,10 @@ carry.
 Every line carries the moment it was observed, because a line without one is read
 as "now", and acting on a ten-minute-old change is the same mistake as acting on
 no change at all.
+
+`-interval` is the only knob: it sets the wait between polls and defaults to one
+second. It is refused without `-watch`, because a polling period on a run that
+never polls is a flag the user believes is doing something.
 
 What it refuses, rather than accepting and ignoring:
 
