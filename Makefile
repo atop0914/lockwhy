@@ -22,9 +22,20 @@ all: fmt-check vet test
 fmt:
 	gofmt -s -w $$(find . -name '*.go' -not -path './.git/*')
 
+# A tree gofmt cannot parse is not "formatted". gofmt reports a syntax error on
+# stderr and exits non-zero, and a plain `out=$$(gofmt ...)` capture throws both
+# away: the status is not checked and stderr is not the captured stream, so the
+# target used to print "gofmt: clean" over a file it could not read. Today's gate
+# run did exactly that. Both the status and the message are checked now.
 fmt-check:
-	@out=$$(gofmt -s -l $$(find . -name '*.go' -not -path './.git/*')); \
-	if [ -n "$$out" ]; then echo "unformatted:"; echo "$$out"; exit 1; fi
+	@tmp=$$(mktemp); \
+	if ! gofmt -s -l $$(find . -name '*.go' -not -path './.git/*') >$$tmp 2>&1; then \
+		echo "gofmt could not read the tree:"; sed 's/^/  /' $$tmp; rm -f $$tmp; exit 1; \
+	fi; \
+	if [ -s $$tmp ]; then \
+		echo "unformatted:"; sed 's/^/  /' $$tmp; rm -f $$tmp; exit 1; \
+	fi; \
+	rm -f $$tmp
 	@echo "gofmt: clean"
 
 vet:
