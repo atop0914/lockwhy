@@ -15,7 +15,7 @@ FUZZTIME ?= 10s
 FUZZ_TARGETS := ./internal/locks:FuzzParse ./internal/verdict:FuzzParseSpan \
 	./internal/verdict:FuzzSubtract ./internal/verdict:FuzzMerge
 
-.PHONY: all fmt fmt-check vet test race lint build build-check deps-check fuzz clean
+.PHONY: all fmt fmt-check vet test race lint build build-check deps-check fuzz readme bench clean
 
 all: fmt-check vet test
 
@@ -69,6 +69,19 @@ build-check:
 
 clean:
 	rm -rf bin
+
+# The README is a promise about this binary, so this target runs the commands it
+# shows against real locks and gates on their exit codes. Not in CI: it needs a
+# filesystem where the tool will give a verdict, and a shared runner is the
+# wrong place to find out that it does not.
+readme:
+	sh scripts/readme-rehearsal.sh
+
+# Numbers for docs/design.md section 14, not a gate: the machine decides the
+# answer, so an assertion here would fail on somebody else's laptop. -benchmem
+# because the interesting cost in a table walk is the allocation per record.
+bench:
+	$(GO) test -run '^$$' -bench . -benchmem ./internal/locks ./internal/verdict ./internal/batch
 
 # Each target gets its own process: -fuzz runs one target at a time, and a
 # crash in the first must not hide the fact that the next three never ran.
