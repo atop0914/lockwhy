@@ -27,7 +27,7 @@ FUZZTIME ?= 10s
 FUZZ_TARGETS := ./internal/locks:FuzzParse ./internal/verdict:FuzzParseSpan \
 	./internal/verdict:FuzzSubtract ./internal/verdict:FuzzMerge
 
-.PHONY: all fmt fmt-check vet test race lint build build-check deps-check fuzz readme bench clean
+.PHONY: all fmt fmt-check vet test race lint build build-check deps-check fuzz readme bench release-check clean
 
 all: fmt-check vet test
 
@@ -88,6 +88,12 @@ clean:
 # wrong place to find out that it does not.
 readme:
 	sh scripts/readme-rehearsal.sh
+
+# The release-day gate: six assertions about the artifact and the refs rather
+# than about the code. Not in CI, because until a tag exists it is supposed to
+# fail - and a gate that has never been red has not been shown to check anything.
+release-check:
+	sh scripts/release-check.sh
 
 # Numbers for docs/design.md section 14, not a gate: the machine decides the
 # answer, so an assertion here would fail on somebody else's laptop. -benchmem
