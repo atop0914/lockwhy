@@ -61,6 +61,16 @@ tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/lockwhy-release.XXXXXX") || exit 1
 cleanup() { rm -rf "$tmpdir"; }
 trap cleanup EXIT INT TERM
 
+# make runs `git describe` in a child shell, where the wrapper above cannot
+# reach. The environment form of the same exception is what carries it there;
+# without it a foreign-owned tree makes the Makefile's version default come out
+# as "(devel)" and the artifact assertion fails for a reason that has nothing to
+# do with the release.
+GIT_CONFIG_COUNT=1
+GIT_CONFIG_KEY_0=safe.directory
+GIT_CONFIG_VALUE_0='*'
+export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+
 tag=$(g describe --tags --exact-match 2>/dev/null || true)
 echo "release-check: HEAD is $(g rev-parse --short HEAD), tag is ${tag:-<none>}"
 echo
@@ -120,18 +130,22 @@ if [ -z "$tag" ]; then
 	bad "the binary reports the version it was built as" \
 		"there is no tag, so there is nothing to compare the binary against"
 else
-	if make build VERSION="$tag" >"$tmpdir/build.log" 2>&1; then
+	if make build >"$tmpdir/build.log" 2>&1; then
+		# No VERSION on the command line: the point is the build a release
+		# actually performs, where the Makefile asks the tag itself. Passing
+		# VERSION here would make this assertion about my own argument.
 		reported=$(./bin/lockwhy version 2>&1)
 		if [ "$reported" = "lockwhy $tag" ]; then
-			ok "the binary reports $tag (built with VERSION=$tag)"
+			ok "make build reports $tag, taken from the tag"
 		else
-			bad "the binary reports the version it was built as" \
-				"built with VERSION=$tag" \
+			bad "the release build reports the version it was built as" \
+				"make build, with the version taken from git describe --exact-match" \
+				"expected: lockwhy $tag" \
 				"the binary says: $reported"
 		fi
 	else
-		bad "the binary reports the version it was built as" \
-			"the release build did not run: make build VERSION=$tag" \
+		bad "the release build reports the version it was built as" \
+			"the release build did not run: make build" \
 			"$(tail -n 5 "$tmpdir/build.log")"
 	fi
 	# The other direction, with the stamping turned off. At a tagged commit a
