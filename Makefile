@@ -2,6 +2,18 @@ GO ?= go
 BIN := lockwhy
 PKG := ./cmd/$(BIN)
 
+# The version a release carries. `git describe --tags --exact-match` answers only
+# when HEAD *is* a tag, which is exactly the question a release asks; on any other
+# commit it says nothing and we fall back to the toolchain's own word for "not a
+# release". A hardcoded number here would be a second truth about the version,
+# free to disagree with the tag - and the disagreement would only show up in the
+# one place nobody re-checks, the binary a user already installed.
+VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || echo "(devel)")
+
+# -X, not -ldflags inside LDFLAGS: the build target adds the flag, the variable
+# only carries what goes into it.
+LDFLAGS := -X main.injectedVersion=$(VERSION)
+
 # The five targets a release has to compile for. Windows is here mostly to
 # keep the "refuse loudly on unsupported platforms" path honest: the package
 # that reads the table is linux-only, so a build tag mistake shows up here.
@@ -57,7 +69,7 @@ deps-check:
 	echo "deps=$$n"; test "$$n" = "0"
 
 build:
-	$(GO) build -trimpath -o bin/$(BIN) $(PKG)
+	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o bin/$(BIN) $(PKG)
 
 build-check:
 	@set -e; for p in $(PLATFORMS); do \

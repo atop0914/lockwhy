@@ -40,6 +40,20 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// Before the flags, and only in its bare form. `lockwhy version` is a
+	// question about this binary, not about a file, so it answers without
+	// reading a lock table - and it answers before the "exactly one path" rule,
+	// which exists to stop a report from silently covering one of several
+	// files. Adding flags to it would make "which build is this" depend on the
+	// rest of the command line, so only the single word is accepted; a file
+	// genuinely named version is still reachable as ./version.
+	if len(args) == 1 && args[0] == "version" {
+		if err := printVersion(stdout); err != nil {
+			_, _ = fmt.Fprintf(stderr, "lockwhy: %v\n", err)
+			return exitUnknown
+		}
+		return exitOK
+	}
 	fs := flag.NewFlagSet("lockwhy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	tablePath := fs.String("tables", "", "read this lock table instead of /proc/locks (for tests and captured evidence)")
@@ -65,6 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "usage: lockwhy [-tables PATH] [-owners] [-probe] [-want CLASS[:ACCESS] [-span START:END]] <path>")
 		_, _ = fmt.Fprintln(stderr, "       lockwhy -batch [same flags] <path>...")
 		_, _ = fmt.Fprintln(stderr, "       lockwhy -watch [-interval D] -want CLASS[:ACCESS] <path>...")
+		_, _ = fmt.Fprintln(stderr, "       lockwhy version")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
