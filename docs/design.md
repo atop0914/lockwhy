@@ -1010,15 +1010,23 @@ the *release* can be wrong:
 | 1 | the worktree is clean | the tag points at code nobody else has |
 | 2 | HEAD is an **annotated** tag | nothing to install by name, or no home for the notes |
 | 3 | the CHANGELOG's first section is this version | the notes describe a different release than the tag |
-| 4 | the artifact reports its version; a plain build does not | the version came from somewhere other than the tag |
+| 4 | the artifact reports its version; a build with no version source does not claim it | the version came from somewhere other than the tag |
 | 5 | `dev` and `main` are the same commit, and it is the tag | two answers to "what is released" |
 | 6 | `deps=0` | the install line stops being one command |
 
-Assertion 4 has two directions on purpose. A binary that says `(devel)` means the
-injection was lost - the portwhy failure. A **plain** build that claims the
-release number means the number is not coming from the tag at all, so every build
-would wear it; that is the failure that looks correct, and it is the reason the
-reverse assertion is written down.
+Assertion 4 has two directions on purpose, and the second one had to be rewritten
+after it failed. A binary that says `(devel)` means the injection was lost - the
+portwhy failure, and easy to state. The reverse was written as "a plain build must
+not claim the release", which is false: at a tagged commit a plain `go build`
+reports `v1.0.0`, because Go stamps the main module's version from VCS. That is the
+*second* source of 15.2 working as designed, not a leak in the first.
+
+So the question "does the number come from the source instead of the tag" is asked
+of a build that neither source could have told: `-buildvcs=false` removes the
+stamping, no linker injection removes the first. If that build still names the
+release, the number is a literal in the source and every build from every branch
+wears it - the failure that looks correct. The gate's first version was wrong
+about what it was testing, and running it is what showed that.
 
 Every failure prints the value it saw. A bare `FAIL` sends the reader back to the
 source to learn what the script already knew, which is how a gate becomes a

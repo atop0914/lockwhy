@@ -134,24 +134,29 @@ else
 			"the release build did not run: make build VERSION=$tag" \
 			"$(tail -n 5 "$tmpdir/build.log")"
 	fi
-	# The other direction: a build that was told nothing must not claim the
-	# release. If it does, the number is coming from somewhere other than the
-	# tag, and every build would wear it.
-	if go build -o "$tmpdir/plain" ./cmd/lockwhy >"$tmpdir/plain.log" 2>&1; then
+	# The other direction, with the stamping turned off. At a tagged commit a
+	# plain `go build` legitimately reports the tag - Go stamps the main
+	# module's version from VCS, which is the second source this release
+	# documents, not a leak in the first one. So "does the number come from the
+	# source instead of the tag" can only be asked of a build that was told
+	# nothing by either: -buildvcs=false removes the stamping, and no -ldflags
+	# removes the injection. If that build still names the release, the number
+	# is a literal in the source, and every build from every branch wears it.
+	if go build -buildvcs=false -o "$tmpdir/plain" ./cmd/lockwhy >"$tmpdir/plain.log" 2>&1; then
 		plain=$("$tmpdir/plain" version 2>&1)
 		case "$plain" in
 		"lockwhy $tag")
-			bad "a build told no version does not claim the release" \
-				"a plain go build also reports $tag" \
-				"so the number is not coming from the tag, and any build would wear it"
+			bad "a build with no version of its own does not claim the release" \
+				"built with -buildvcs=false and no injected version, it still reports $tag" \
+				"so the number is a literal in the source, and any build would wear it"
 			;;
 		*)
-			ok "a build told no version says $plain, not $tag"
+			ok "a build with no version of its own says $plain, not $tag"
 			;;
 		esac
 	else
-		bad "a build told no version does not claim the release" \
-			"the plain build did not run" \
+		bad "a build with no version of its own does not claim the release" \
+			"the unstamped build did not run" \
 			"$(tail -n 5 "$tmpdir/plain.log")"
 	fi
 fi
