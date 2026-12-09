@@ -985,3 +985,87 @@ text. `-probe` adds two syscalls and a close, which is below the resolution of
 anything a person notices. `-owners` is the only mode whose cost is not in the
 table: it walks `/proc`, and §6's budgets (processes, descriptors, time) exist
 because that walk is bounded by the machine, not by this code.
+
+## 15. The release is a gate, not a day
+
+Every gate in this repository up to section 14 asks whether the code works. On a
+release day the question is different: **is the thing a user will install the
+thing we just said we released?** Those two answers can disagree while every
+test, every lint run and every cross-compile stays green, and the disagreement is
+only ever visible on the artifact.
+
+The failure this section exists for is recorded in a sibling project:
+`portwhy v1.0.0` was tagged, released, documented, and its binary printed `dev`,
+because `go install` never runs a Makefile and nobody had built the binary the
+way the README tells people to build it. Nothing in the repository was wrong. The
+artifact was.
+
+### 15.1 Six assertions, and why each one is about the release
+
+`make release-check` runs `scripts/release-check.sh`. Each assertion names a way
+the *release* can be wrong:
+
+| # | Assertion | The release-shaped failure it prevents |
+|---|---|---|
+| 1 | the worktree is clean | the tag points at code nobody else has |
+| 2 | HEAD is an **annotated** tag | nothing to install by name, or no home for the notes |
+| 3 | the CHANGELOG's first section is this version | the notes describe a different release than the tag |
+| 4 | the artifact reports its version; a plain build does not | the version came from somewhere other than the tag |
+| 5 | `dev` and `main` are the same commit, and it is the tag | two answers to "what is released" |
+| 6 | `deps=0` | the install line stops being one command |
+
+Assertion 4 has two directions on purpose. A binary that says `(devel)` means the
+injection was lost - the portwhy failure. A **plain** build that claims the
+release number means the number is not coming from the tag at all, so every build
+would wear it; that is the failure that looks correct, and it is the reason the
+reverse assertion is written down.
+
+Every failure prints the value it saw. A bare `FAIL` sends the reader back to the
+source to learn what the script already knew, which is how a gate becomes a
+nuisance instead of evidence.
+
+### 15.2 Two sources of one version
+
+A release built by the Makefile is told its version on the command line, from
+`git describe --tags --exact-match` - which answers only when HEAD *is* a tag,
+exactly the question a release asks. A release installed as
+`go install ...@v1.0.0` is built by the toolchain, which never runs this
+Makefile, so the only version it knows is the module version in its own build
+info. Injected first, recorded second, and both pass through one normalisation
+(15.3).
+
+The alternative - a literal version string in the source - is a second truth
+about the version, free to disagree with the tag. The disagreement would surface
+only in the one place nobody re-checks: on a machine that is not this one.
+
+### 15.3 One spelling
+
+A module version from `go install ...@v1.0.0` carries the tag's leading `v`. A
+bare `1.0.0` arrives when someone injects the number without it. Printing both
+spellings gives one release two names, and then the assertion that compares the
+binary against the tag has to guess which one it is looking at. So a bare number
+is given the prefix, in one function, and no caller has to remember where its
+string came from.
+
+`(devel)` is deliberately left alone. It is the toolchain saying "this is not a
+release"; turning it into a version number would be inventing one, and a tool
+whose whole design is "say what you actually know" cannot start by guessing its
+own name.
+
+### 15.4 What this gate cannot check
+
+- **That the tag is on the remote.** It reads local refs. `git ls-remote` does
+  that, and it is a step in the release procedure rather than a line in the
+  script: a script that could not reach the network would have to decide whether
+  unreachability is a failure, and either answer is wrong.
+- **That the published release body matches the CHANGELOG section.** A human
+  copies it. What is mechanised is the part that can be: that the top section is
+  the version being released.
+- **That the module a proxy serves is this commit.** The install line is checked
+  by running it, against a proxy built from the tag when the public one is
+  unreliable, and the report says which path was used.
+- **That `main` is pushed.** Local refs again; same answer as the first point.
+
+The gate is expected to be red before there is a tag. That is the evidence that
+it checks something: on this release it was run first with no tag and reported
+five of six failures, each naming the value it saw.

@@ -18,8 +18,8 @@ package lockwhy
 import "embed"
 
 // Repo is the repository's own text: the README, the documents that the README
-// promises, the command whose flags the documents name, and the build file the
-// documents quote.
+// promises, the command whose flags the documents name, the build file and the
+// scripts the documents quote.
 //
-//go:embed README.md docs cmd/lockwhy internal Makefile
+//go:embed README.md docs cmd/lockwhy internal Makefile scripts
 var Repo embed.FS

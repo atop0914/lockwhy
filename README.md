@@ -177,8 +177,20 @@ fails instead of the tool quietly giving the wrong answer.
 ## Install
 
 ```
-go install github.com/atop0914/lockwhy/cmd/lockwhy@latest
+go install github.com/atop0914/lockwhy/cmd/lockwhy@v1.0.0
 ```
+
+`@latest` follows the newest tag; `@v1.0.0` pins this release, and the examples
+in this README are v1.0.0's output. Either way the binary can say what it is:
+
+```
+$ lockwhy version
+lockwhy v1.0.0
+```
+
+That line comes from the tag rather than from a string in the source. A build
+from a working tree says `(devel)` instead of claiming a release it is not,
+because a version that cannot be established is not a version.
 
 No third-party modules. On anything other than Linux the binary builds and then
 refuses with a non-zero exit: there is no portable lock table, and an empty one
@@ -186,13 +198,14 @@ would be indistinguishable from "nothing is locked".
 
 ## Status
 
-Day 11 of 12. It reads the table, answers whether a lock you are about to take
-would be refused (in which lock space, by which records, on which bytes), names
-the processes involved or says which of the three reasons stopped it, and
-follows the queue behind a lock to say who is ahead and what they are waiting
-for. Ranges are compared as half-open intervals (`-span 0:10` is ten bytes)
-against records printed the way the kernel prints them, where the second number
-is the last locked byte. A refused request is split into the runs that are
+v1.0.0, released 2026-12-09; what each capability does not establish is written
+next to it in `CHANGELOG.md`. It reads the table, answers whether a lock you are
+about to take would be refused (in which lock space, by which records, on which
+bytes), names the processes involved or says which of the three reasons stopped
+it, and follows the queue behind a lock to say who is ahead and what they are
+waiting for. Ranges are compared as half-open intervals (`-span 0:10` is ten
+bytes) against records printed the way the kernel prints them, where the second
+number is the last locked byte. A refused request is split into the runs that are
 blocked, attributed to a process, and the runs that are still free.
 
 The same question can be asked about a list of files from one reading of the
